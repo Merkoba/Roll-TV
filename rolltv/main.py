@@ -2,6 +2,7 @@
 
 import os
 import sys
+import gzip
 import json
 import time
 import concurrent.futures
@@ -53,32 +54,50 @@ def fetch_json(url: str, cache_file: str) -> Any:
                 utils.print(f"Corrupt cache {cache_file}, refetching: {e}")
 
     utils.print(f"Fetching {url}...")
+    last_error: Exception | None = None
 
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-
-        with urllib.request.urlopen(req, timeout=15) as response:
-            raw_data = response.read().decode("utf-8")
-
-        parsed = json.loads(raw_data)
-
+    for attempt in range(2):
         try:
-            write_cache_atomic(cache_file, raw_data)
-        except Exception as e:
-            utils.print(f"Failed to write cache {cache_file}: {e}")
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "Accept-Encoding": "gzip",
+                },
+            )
 
-        return parsed
-    except Exception as e:
-        utils.print(f"Failed to fetch {url}: {e}")
+            with urllib.request.urlopen(req, timeout=45) as response:
+                raw_bytes = response.read()
+                encoding = (response.headers.get("Content-Encoding") or "").lower()
 
-        if os.path.exists(cache_file):
+                if encoding == "gzip":
+                    raw_bytes = gzip.decompress(raw_bytes)
+
+            raw_data = raw_bytes.decode("utf-8")
+            parsed = json.loads(raw_data)
+
             try:
-                utils.print(f"Using stale cache: {cache_file}")
-                return read_json_file(cache_file)
-            except Exception:
-                pass
+                write_cache_atomic(cache_file, raw_data)
+            except Exception as e:
+                utils.print(f"Failed to write cache {cache_file}: {e}")
 
-        return []
+            return parsed
+        except Exception as e:
+            last_error = e
+
+            if attempt == 0:
+                utils.print(f"Retrying {url} after error: {e}")
+
+    utils.print(f"Failed to fetch {url}: {last_error}")
+
+    if os.path.exists(cache_file):
+        try:
+            utils.print(f"Using stale cache: {cache_file}")
+            return read_json_file(cache_file)
+        except Exception:
+            pass
+
+    return []
 
 
 def get_channels_data() -> Any:

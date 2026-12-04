@@ -96,22 +96,51 @@ html = """
     <div id="globeViz"></div>
 
     <script>
-        let activeCountryCode = null;
+        let activeCountryCode = __INITIAL_COUNTRY__;
+        let appliedCountryCode = null;
         let countriesData = null;
         let activeCountryName = "";
         let currentHover = null;
+        let isUserDragging = false;
+        let hasUserDragged = false;
 
-        window.setCountry = function(code) {
-            activeCountryCode = code ? code.toUpperCase() : null;
+        const globeEl = document.getElementById("globeViz");
+
+        globeEl.addEventListener("pointerdown", () => {
+            isUserDragging = true;
+            hasUserDragged = true;
+        });
+
+        window.addEventListener("pointerup", () => {
+            isUserDragging = false;
+        });
+
+        window.addEventListener("pointercancel", () => {
+            isUserDragging = false;
+        });
+
+        window.setCountry = function(code, isInitial = false) {
+            const nextCode = code ? code.toUpperCase() : null;
+
+            if (window.worldInstance && countriesData && nextCode === appliedCountryCode) {
+                return;
+            }
+
+            activeCountryCode = nextCode;
             activeCountryName = "";
-            if (window.worldInstance) {
+
+            if (window.worldInstance && countriesData) {
+                appliedCountryCode = activeCountryCode;
                 window.worldInstance.polygonCapColor(d => isMatch(d) ? "lightgreen" : "#33467C");
 
-                if (activeCountryCode && countriesData) {
+                if (activeCountryCode) {
                     const matched = countriesData.find(isMatch);
+
                     if (matched) {
                         activeCountryName = matched.properties.ADMIN;
-                        if (typeof d3 !== 'undefined') {
+                        const allowMove = isInitial ? !hasUserDragged : !isUserDragging;
+
+                        if (allowMove && typeof d3 !== 'undefined') {
                             const centroid = d3.geoCentroid(matched);
                             const currentPov = window.worldInstance.pointOfView();
                             window.worldInstance.pointOfView({ lat: centroid[1], lng: centroid[0], altitude: currentPov.altitude }, 1000);
@@ -174,7 +203,7 @@ html = """
                 window.worldInstance = world;
 
                 if (activeCountryCode) {
-                    window.setCountry(activeCountryCode);
+                    window.setCountry(activeCountryCode, true);
                 }
 
                 world.width(window.innerWidth);
@@ -202,6 +231,7 @@ if __name__ == "__main__":
     os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
     x, y, w, h = 0, 0, 800, 600
     app_name = "rolltv"
+    initial_country = ""
 
     if len(sys.argv) >= 6:
         x, y, w, h = (
@@ -212,14 +242,25 @@ if __name__ == "__main__":
         )
 
         app_name = sys.argv[5]
-    elif len(sys.argv) == 2:
+
+        if len(sys.argv) >= 7:
+            initial_country = sys.argv[6]
+    elif len(sys.argv) >= 2:
         app_name = sys.argv[1]
 
+        if len(sys.argv) >= 3:
+            initial_country = sys.argv[2]
+
+    initial_country_js = (
+        json.dumps(initial_country.upper()) if initial_country else "null"
+    )
+
+    rendered_html = html.replace("__INITIAL_COUNTRY__", initial_country_js)
     api = Api(app_name)
 
     window = webview.create_window(
         "World",
-        html=html,
+        html=rendered_html,
         js_api=api,
         width=w,
         height=h,

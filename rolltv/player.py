@@ -1142,23 +1142,16 @@ class Player:
 
         self.globe_visible = True
         script_path = os.path.join(os.path.dirname(__file__), "globe.py")
-        cmd = [sys.executable, script_path, info.name]
+        globe_code = self.current_country_code
+
+        if globe_code == "uk":
+            globe_code = "gb"
+
+        cmd = [sys.executable, script_path, info.name, globe_code]
         env = self.original_env.copy()
         env["PYTHONPATH"] = os.pathsep.join(sys.path)
         self.globe_process = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
         self.check_globe_process()
-
-        def send_initial_country(retries: int = 5) -> None:
-            if self.globe_visible and retries > 0:
-                globe_code = self.current_country_code
-
-                if globe_code == "uk":
-                    globe_code = "gb"
-
-                self.update_globe_country(globe_code)
-                self.root.after(1000, send_initial_country, retries - 1)
-
-        self.root.after(1000, send_initial_country)
 
     def hide_globe(self) -> None:
         if not self.globe_visible:
