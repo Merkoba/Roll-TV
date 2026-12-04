@@ -83,12 +83,12 @@ Install into your profile:
 nix profile install github:madprops/rolltv
 ```
 
-Or enter the development shell from a local clone:
+Or launch directly from a local clone (or enter the development shell with `nix develop`):
 
 ```sh
 git clone https://github.com/madprops/rolltv.git
 cd rolltv
-nix develop
+./run_nix.sh
 ```
 
 ### Quick Installation (`pipx`)
