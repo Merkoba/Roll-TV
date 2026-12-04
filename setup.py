@@ -59,6 +59,7 @@ with open("requirements.txt") as f:
 setup(
     name=info.name,
     version=info.version,
+    license="GPL-3.0-or-later OR Commercial",
     # We remove package_dir and tell setuptools to find the 'rolltv' package
     packages=["rolltv"],
     package_data={"rolltv": ["*.toml", "*.txt", "*.png"]},

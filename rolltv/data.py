@@ -9,11 +9,13 @@ class Data:
         self.streams_url = "https://iptv-org.github.io/api/streams.json"
         self.feeds_url = "https://iptv-org.github.io/api/feeds.json"
         self.countries_url = "https://iptv-org.github.io/api/countries.json"
-        self.cache_channels = "/tmp/iptv_channels.json"
-        self.cache_streams = "/tmp/iptv_streams.json"
-        self.cache_feeds = "/tmp/iptv_feeds.json"
-        self.cache_countries = "/tmp/iptv_countries.json"
-        self.cache_merged = "/tmp/iptv_merged.json"
+        cache_dir = os.path.expanduser(f"~/.cache/{info.name}")
+        self.cache_dir = cache_dir
+        self.cache_channels = os.path.join(cache_dir, "iptv_channels.json")
+        self.cache_streams = os.path.join(cache_dir, "iptv_streams.json")
+        self.cache_feeds = os.path.join(cache_dir, "iptv_feeds.json")
+        self.cache_countries = os.path.join(cache_dir, "iptv_countries.json")
+        self.cache_merged = os.path.join(cache_dir, "iptv_merged.json")
         self.cache_expiry_seconds = 86400
         self.history_file = os.path.expanduser(f"~/.config/{info.name}/history.json")
         self.data_file = os.path.expanduser(f"~/.config/{info.name}/data.json")
@@ -40,7 +42,6 @@ class Data:
         self.height = 800
         self.url_timeout = 3.0
         self.info_restore_delay = 5 * 1000
-        self.url_timeout = 3.0
         self.recent_urls = 20
         self.menu_icon_size = 20
         self.scrollbar_color = "#72a2b4"

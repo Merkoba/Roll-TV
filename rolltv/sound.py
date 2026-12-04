@@ -1,15 +1,24 @@
+import os
 import math
 import wave
 import struct
+import shutil
 import tempfile
 import platform
+import subprocess
+from typing import Any
 
 
 class Sound:
+    def __init__(self) -> None:
+        self.tuning_wav_path: str | None = None
+        self.player: Any = None
+
     def create(self) -> None:
-        self.tuning_wav = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
-        self.tuning_wav.close()
-        self.generate_tuning_sound(self.tuning_wav.name)
+        tuning_wav = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+        self.tuning_wav_path = tuning_wav.name
+        tuning_wav.close()
+        self.generate_tuning_sound(self.tuning_wav_path)
 
         if platform.system() == "Linux":
             try:
@@ -46,41 +55,62 @@ class Sound:
                 wav_file.writeframesraw(struct.pack("<h", sample))
 
     def play_tuning_sound(self) -> None:
+        if not self.tuning_wav_path or not os.path.exists(self.tuning_wav_path):
+            return
+
         system = platform.system()
 
-        if system == "Windows":
-            import winsound
+        try:
+            if system == "Windows":
+                import winsound
 
-            winsound.PlaySound(  # type: ignore
-                self.tuning_wav.name,
-                winsound.SND_FILENAME | winsound.SND_ASYNC,  # type: ignore
-            )
-
-        if system == "Darwin":
-            import subprocess
-
-            subprocess.Popen(["afplay", self.tuning_wav.name])
-
-        if system == "Linux":
-            if getattr(self, "player", None) is not None:
-                self.player.play(self.tuning_wav.name)
-                return
-
-            import subprocess
-            import shutil
-
-            if shutil.which("paplay"):
-                subprocess.Popen(
-                    ["paplay", self.tuning_wav.name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                winsound.PlaySound(  # type: ignore
+                    self.tuning_wav_path,
+                    winsound.SND_FILENAME | winsound.SND_ASYNC,  # type: ignore
                 )
-            else:
-                subprocess.Popen(
-                    ["aplay", "-q", self.tuning_wav.name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+            elif system == "Darwin":
+                if shutil.which("afplay"):
+                    subprocess.Popen(
+                        ["afplay", self.tuning_wav_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+            elif system == "Linux":
+                if self.player is not None:
+                    self.player.play(self.tuning_wav_path)
+                    return
+
+                if shutil.which("paplay"):
+                    subprocess.Popen(
+                        ["paplay", self.tuning_wav_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                elif shutil.which("aplay"):
+                    subprocess.Popen(
+                        ["aplay", "-q", self.tuning_wav_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+        except Exception:
+            pass
+
+    def cleanup(self) -> None:
+        if self.player is not None:
+            try:
+                self.player.terminate()
+            except Exception:
+                pass
+
+            self.player = None
+
+        if self.tuning_wav_path and os.path.exists(self.tuning_wav_path):
+            try:
+                os.remove(self.tuning_wav_path)
+            except OSError:
+                pass
+
+            self.tuning_wav_path = None
 
 
 sound = Sound()

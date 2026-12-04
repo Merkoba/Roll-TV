@@ -32,8 +32,16 @@ class Status:
         self.label.config(text=text)
 
     def update_loop(self) -> None:
-        self.update()
-        self.player.root.after(1000, self.update_loop)
+        if getattr(self.player, "closing", False):
+            return
+
+        try:
+            self.update()
+        except Exception:
+            pass
+
+        if not getattr(self.player, "closing", False):
+            self.player.root.after(1000, self.update_loop)
 
     def update(self) -> None:
         if not args.show_status:
@@ -103,6 +111,7 @@ class Status:
                 ac += f" ({audio_params['samplerate'] / 1000:.1f}kHz)"
 
             cache = getattr(player_mpv, "demuxer_cache_duration", None)
+            cache_val = float(cache) if isinstance(cache, (int, float)) else 0.0
 
             drops = (getattr(player_mpv, "drop_frame_count", None) or 0) + (
                 getattr(player_mpv, "vo_drop_frame_count", None) or 0
@@ -122,7 +131,8 @@ class Status:
                 play_time_str = f"{elapsed / 86400:.1f}d"
 
             hwdec = getattr(player_mpv, "hwdec_current", None)
-            status_text = f"{self.player.current_country} | {res} | {fps_str} | {br_str} | {vc} / {ac} | {'HW: ' + hwdec.upper() if hwdec and hwdec != 'no' else 'SW'} | Buf: {cache:.1f}s | Drops: {drops} | Time: {play_time_str}"
+            hw_str = f"HW: {hwdec.upper()}" if isinstance(hwdec, str) and hwdec and hwdec != "no" else "SW"
+            status_text = f"{self.player.current_country} | {res} | {fps_str} | {br_str} | {vc} / {ac} | {hw_str} | Buf: {cache_val:.1f}s | Drops: {drops} | Time: {play_time_str}"
             self.set_text(status_text)
         else:
             self.set_text("")

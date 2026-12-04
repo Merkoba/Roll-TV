@@ -1,4 +1,5 @@
 import sys
+import json
 import webview
 import socket
 import tempfile
@@ -45,8 +46,9 @@ def stdin_listener(window):
                 if line.startswith("COUNTRY:"):
                     parts = line.split(":", 1)
                     code = parts[1] if len(parts) > 1 else ""
+                    encoded_code = json.dumps(code)
                     window.evaluate_js(
-                        f"if (window.setCountry) window.setCountry('{code}');"
+                        f"if (window.setCountry) window.setCountry({encoded_code});"
                     )
                 else:
                     parts = line.split(",")
@@ -156,7 +158,12 @@ html = """
 
                     .onPolygonClick(clickedPoly => {
                         if (window.pywebview) {
-                            window.pywebview.api.select_country(clickedPoly.properties.ADMIN);
+                            const props = clickedPoly.properties || {};
+                            const candidates = [props.ISO_A2, props.ISO_A2_EH, props.WB_A2];
+                            const code = candidates.find(c => typeof c === "string" && c.length === 2 && c !== "-99") || "";
+                            const name = props.ADMIN || "";
+                            const payload = code ? `${code}|${name}` : name;
+                            window.pywebview.api.select_country(payload);
                         }
                     })
 
@@ -165,6 +172,10 @@ html = """
                 world.controls().autoRotate = false;
                 world.controls().autoRotateSpeed = 1.0;
                 window.worldInstance = world;
+
+                if (activeCountryCode) {
+                    window.setCountry(activeCountryCode);
+                }
 
                 world.width(window.innerWidth);
                 world.height(window.innerHeight);
@@ -182,7 +193,10 @@ html = """
 if __name__ == "__main__":
     # Silence pywebview logger and GTK import warnings
     logging.getLogger("pywebview").setLevel(logging.CRITICAL)
-    os.environ["QT_QPA_PLATFORM"] = "wayland"
+
+    if sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
+
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--disable-logging"
     os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
     os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"

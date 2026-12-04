@@ -18,37 +18,81 @@ from rolltv.player import Player
 LOCKS = []
 
 
+def write_cache_atomic(cache_file: str, content: str) -> None:
+    os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+    tmp_file = f"{cache_file}.{os.getpid()}.{time.time_ns()}.tmp"
+
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            f.write(content)
+
+        os.replace(tmp_file, cache_file)
+    except Exception:
+        if os.path.exists(tmp_file):
+            try:
+                os.remove(tmp_file)
+            except OSError:
+                pass
+
+        raise
+
+
+def read_json_file(cache_file: str) -> Any:
+    with open(cache_file, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def fetch_json(url: str, cache_file: str) -> Any:
     if os.path.exists(cache_file):
         file_age = time.time() - os.path.getmtime(cache_file)
 
         if file_age < data.cache_expiry_seconds:
-            with open(cache_file, "r", encoding="utf-8") as f:
-                return json.load(f)
+            try:
+                return read_json_file(cache_file)
+            except Exception as e:
+                utils.print(f"Corrupt cache {cache_file}, refetching: {e}")
 
     utils.print(f"Fetching {url}...")
 
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
 
-        with urllib.request.urlopen(req) as response:
+        with urllib.request.urlopen(req, timeout=15) as response:
             raw_data = response.read().decode("utf-8")
-        with open(cache_file, "w", encoding="utf-8") as f:
-            f.write(raw_data)
-        return json.loads(raw_data)
+
+        parsed = json.loads(raw_data)
+
+        try:
+            write_cache_atomic(cache_file, raw_data)
+        except Exception as e:
+            utils.print(f"Failed to write cache {cache_file}: {e}")
+
+        return parsed
     except Exception as e:
         utils.print(f"Failed to fetch {url}: {e}")
+
+        if os.path.exists(cache_file):
+            try:
+                utils.print(f"Using stale cache: {cache_file}")
+                return read_json_file(cache_file)
+            except Exception:
+                pass
+
         return []
 
 
 def get_channels_data() -> Any:
+    os.makedirs(data.cache_dir, exist_ok=True)
+
     if os.path.exists(data.cache_merged):
         file_age = time.time() - os.path.getmtime(data.cache_merged)
 
         if file_age < data.cache_expiry_seconds:
             try:
-                with open(data.cache_merged, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                cached = read_json_file(data.cache_merged)
+
+                if isinstance(cached, list) and len(cached) > 0:
+                    return cached
             except Exception:
                 pass
 
@@ -66,19 +110,43 @@ def get_channels_data() -> Any:
         feeds_raw = f_feeds.result()
         countries_raw = f_countries.result()
 
-    channel_dict = {ch["id"]: ch for ch in channels_raw if "id" in ch}
-    feed_dict = {f["id"]: f for f in feeds_raw if "id" in f}
+    channel_dict = {ch["id"]: ch for ch in channels_raw if isinstance(ch, dict) and "id" in ch}
+
+    # Feeds are uniquely identified by (channel, id) because ids like "SD" and "HD" repeat across channels.
+    feed_dict: dict[tuple[str, str], dict[str, Any]] = {}
+    main_feed_dict: dict[str, dict[str, Any]] = {}
+
+    for feed in feeds_raw:
+        if not isinstance(feed, dict):
+            continue
+
+        f_channel = feed.get("channel")
+        f_id = feed.get("id")
+
+        if f_channel and f_id:
+            feed_dict[(f_channel, f_id)] = feed
+
+        if f_channel and (feed.get("is_main") or f_channel not in main_feed_dict):
+            main_feed_dict[f_channel] = feed
 
     country_dict = {
         c.get("code", "").lower(): c.get("name", "").lower()
         for c in countries_raw
-        if "code" in c
+        if isinstance(c, dict) and "code" in c
     }
 
     merged = []
 
     for st in streams_raw:
+        if not isinstance(st, dict):
+            continue
+
         if st.get("status") not in ("online", None):
+            continue
+
+        stream_url = (st.get("url") or "").strip()
+
+        if not stream_url:
             continue
 
         ch_id = st.get("channel")
@@ -86,10 +154,14 @@ def get_channels_data() -> Any:
 
         if ch_id and ch_id in channel_dict:
             ch_info = channel_dict[ch_id]
-            langs = ch_info.get("languages") or []
+            langs = list(ch_info.get("languages") or [])
+            feed_info = feed_dict.get((ch_id, feed_id)) if feed_id else None
 
-            if feed_id and feed_id in feed_dict:
-                feed_langs = feed_dict[feed_id].get("languages") or []
+            if feed_info is None:
+                feed_info = main_feed_dict.get(ch_id)
+
+            if feed_info is not None:
+                feed_langs = feed_info.get("languages") or []
                 langs = list(set(langs + feed_langs))
 
             c_code = ch_info.get("country") or ""
@@ -98,7 +170,7 @@ def get_channels_data() -> Any:
             merged.append(
                 {
                     "name": ch_info.get("name", "Unknown"),
-                    "url": st.get("url", ""),
+                    "url": stream_url,
                     "languages": langs,
                     "country_code": c_code,
                     "country_name": c_name,
@@ -107,8 +179,7 @@ def get_channels_data() -> Any:
 
     if len(merged) > 0:
         try:
-            with open(data.cache_merged, "w", encoding="utf-8") as f:
-                json.dump(merged, f)
+            write_cache_atomic(data.cache_merged, json.dumps(merged))
         except Exception as e:
             utils.print(f"Failed to write merged cache: {e}")
 
@@ -127,6 +198,7 @@ def singleton() -> None:
 
         if last_error == 183:
             print(f"An instance of {app_name} is already running.")
+            trigger_raise()
             sys.exit(1)
 
         LOCKS.append(mutex)
@@ -135,7 +207,7 @@ def singleton() -> None:
         import tempfile
 
         lock_path = os.path.join(tempfile.gettempdir(), f"{app_name}.lock")
-        lock_file = open(lock_path, "w")
+        lock_file = open(lock_path, "a+")
 
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)

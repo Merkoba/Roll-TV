@@ -21,6 +21,7 @@ from rolltv.ipc import IPCListener
 from rolltv.flags import Flags
 from rolltv.status import Status
 from rolltv.tuner import Tuner
+from rolltv.sound import sound
 
 
 class Player:
@@ -58,8 +59,11 @@ class Player:
             os.environ.pop("WAYLAND_DISPLAY", None)
 
         self.root = root
+        self.closing = False
         self.channels = channels
         self.current_url = ""
+        self.current_channel: dict[str, Any] | None = None
+        self.icon_img: tk.PhotoImage | None = None
         self.tuning = False
         self.is_roll = False
         self.search_id = 0
@@ -75,7 +79,6 @@ class Player:
         self.tuning_timeout: str | None = None
         self.country_count_job: str | None = None
         self.msg_timeout_id: str | None = None
-        self.roll_watchdog_id: str | None = None
         self.history = store.load_history()
         self.sidebar_items: list[dict[str, Any]] = []
         self.sidebar_active_index = 0
@@ -165,29 +168,8 @@ class Player:
         self.root.bind_all("<Button-1>", self.on_global_click, add="+")
         self.root.protocol("WM_DELETE_WINDOW", self.exit_app)
 
-        @self.players[0].property_observer("playback-time")  # type: ignore
-        def check_ready_0(name: str, value: Any) -> None:
-            if value is not None and value > 0.1:
-                current_id = self.player_search_ids[0]
-                self.root.after(0, self.cancel_tuning_watchdog)
-                self.root.after(0, self.tuner.commit_switch_if_valid, 0, current_id)
-
-        @self.players[1].property_observer("playback-time")  # type: ignore
-        def check_ready_1(name: str, value: Any) -> None:
-            if value is not None and value > 0.1:
-                current_id = self.player_search_ids[1]
-                self.root.after(0, self.cancel_tuning_watchdog)
-                self.root.after(0, self.tuner.commit_switch_if_valid, 1, current_id)
-
-        @self.players[0].property_observer("core-idle")  # type: ignore
-        def check_idle_0(name: str, value: Any) -> None:
-            if value is not None:
-                self.root.after(0, self.handle_idle_change, 0, value)
-
-        @self.players[1].property_observer("core-idle")  # type: ignore
-        def check_idle_1(name: str, value: Any) -> None:
-            if value is not None:
-                self.root.after(0, self.handle_idle_change, 1, value)
+        for idx in range(2):
+            self.register_player_observers(idx)
 
         if len(self.history) > 0:
             last_channel = self.history[-1]
@@ -199,6 +181,46 @@ class Player:
         self.ipc_listener = IPCListener(self.root, self)
         self.ipc_listener.start()
 
+    def schedule_ui(self, func: Any, *cb_args: Any) -> None:
+        if self.closing:
+            return
+
+        try:
+            self.root.after(0, func, *cb_args)
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def register_player_observers(self, idx: int) -> None:
+        player = self.players[idx]
+
+        @player.property_observer("playback-time")  # type: ignore
+        def check_ready(name: str, value: Any) -> None:
+            if value is not None and value > 0.1:
+                current_id = self.player_search_ids[idx]
+
+                if current_id != -1 and self.tuning and idx != self.active_idx:
+                    self.schedule_ui(
+                        self.tuner.commit_switch_if_valid, idx, current_id
+                    )
+
+        @player.property_observer("core-idle")  # type: ignore
+        def check_idle(name: str, value: Any) -> None:
+            if value is not None:
+                self.schedule_ui(self.handle_idle_change, idx, value)
+
+        @player.event_callback("end-file")  # type: ignore
+        def check_end_file(event: Any) -> None:
+            current_id = self.player_search_ids[idx]
+
+            if current_id == -1 or not self.tuning or idx == self.active_idx:
+                return
+
+            event_data = getattr(event, "data", None)
+            reason = getattr(event_data, "reason", None)
+
+            if reason in (mpv.MpvEventEndFile.ERROR, mpv.MpvEventEndFile.EOF):
+                self.schedule_ui(self.tuner.handle_stream_error, idx, current_id)
+
     def save_capture(self, duration: int) -> None:
         player = self.players[self.active_idx]
 
@@ -206,10 +228,11 @@ class Player:
             self.show_message("No active stream")
             return
 
-        current_time = getattr(player, "playback_time", 0)
+        current_time = getattr(player, "playback_time", None)
 
-        if current_time is None:
-            current_time = 0
+        if current_time is None or current_time <= 0:
+            self.show_message("No active stream")
+            return
 
         start_time = max(0, current_time - duration)
         end_time = current_time
@@ -263,41 +286,41 @@ class Player:
     def register_player_bindings(self, player: mpv.MPV) -> None:
         @player.on_key_press("MBTN_LEFT_DBL")  # type: ignore
         def on_dbl_click() -> None:
-            self.root.after(0, self.toggle_maximize)
+            self.schedule_ui(self.toggle_maximize)
 
         @player.on_key_press("MBTN_LEFT")  # type: ignore
         def on_left_click() -> None:
-            self.root.after(0, self.root.focus_set)
+            self.schedule_ui(self.root.focus_set)
 
         @player.on_key_press("WHEEL_UP")  # type: ignore
         @player.on_key_press("AXIS_UP")  # type: ignore
         def on_wheel_up() -> None:
-            self.root.after(0, self.volume_up)
+            self.schedule_ui(self.volume_up)
 
         @player.on_key_press("WHEEL_DOWN")  # type: ignore
         @player.on_key_press("AXIS_DOWN")  # type: ignore
         def on_wheel_down() -> None:
-            self.root.after(0, self.volume_down)
+            self.schedule_ui(self.volume_down)
 
         @player.on_key_press("MBTN_RIGHT")  # type: ignore
         def on_right_click() -> None:
-            self.root.after(0, self.toggle_pause)
+            self.schedule_ui(self.toggle_pause)
 
         @player.on_key_press("UP")  # type: ignore
         def on_up() -> None:
-            self.root.after(0, self.move_up)
+            self.schedule_ui(self.move_up)
 
         @player.on_key_press("DOWN")  # type: ignore
         def on_down() -> None:
-            self.root.after(0, self.move_down)
+            self.schedule_ui(self.move_down)
 
         @player.on_key_press("ENTER")  # type: ignore
         def on_enter() -> None:
-            self.root.after(0, lambda: self.on_return_key(None))
+            self.schedule_ui(self.on_return_key, None)
 
         @player.on_key_press("ESC")  # type: ignore
         def on_esc() -> None:
-            self.root.after(0, lambda: self.handle_escape(None))
+            self.schedule_ui(self.handle_escape, None)
 
     def toggle_maximize(self, event: Any = None) -> None:
         self.is_fullscreen = not self.is_fullscreen
@@ -565,7 +588,7 @@ class Player:
             return None
 
         if self.active_sidebar:
-            if len(self.sidebar_items) > 0:
+            if 0 <= self.sidebar_active_index < len(self.sidebar_items):
                 ch = self.sidebar_items[self.sidebar_active_index]
                 self.root.focus_set()
                 self.root.after(0, self.play_specific, ch, True)
@@ -596,6 +619,17 @@ class Player:
 
         self.country_count_job = self.root.after(1000, self.update_country_count)
 
+    def matches_country(self, ch: dict[str, Any], target_country: str) -> bool:
+        c_code = (ch.get("country_code") or "").lower()
+        c_name = (ch.get("country_name") or "").lower()
+        normalized_target = "uk" if target_country == "gb" else target_country
+        normalized_code = "uk" if c_code == "gb" else c_code
+
+        if normalized_target == normalized_code:
+            return True
+
+        return len(target_country) > 2 and target_country in c_name
+
     def update_country_count(self) -> None:
         self.country_count_job = None
         target_country = self.country_var.get().strip().lower()
@@ -611,13 +645,7 @@ class Player:
             return
 
         count = sum(
-            1
-            for ch in self.channels
-            if target_country == (ch.get("country_code") or "").lower()
-            or (
-                len(target_country) > 2
-                and target_country in (ch.get("country_name") or "").lower()
-            )
+            1 for ch in self.channels if self.matches_country(ch, target_country)
         )
 
         self.country_btn.config(text=f"Country ({count})" if count > 0 else "Country")
@@ -744,7 +772,21 @@ class Player:
         self.show_message("Sound FX Enabled" if args.sound_fx else "Sound FX Disabled")
 
     def exit_app(self) -> None:
+        if self.closing:
+            return
+
+        self.closing = True
+        self.ipc_listener.stop()
         self.hide_globe()
+
+        # Terminate mpv instances before destroying the native Tkinter window handles.
+        for p in self.players:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+        sound.cleanup()
         self.root.destroy()
 
     def update_sidebar(self, *args: Any, immediate: bool = False) -> None:
@@ -807,13 +849,7 @@ class Player:
                 country_match = True
 
                 if target_country != "":
-                    c_code = (ch.get("country_code") or "").lower()
-                    c_name = (ch.get("country_name") or "").lower()
-
-                    if target_country != c_code and not (
-                        len(target_country) > 2 and target_country in c_name
-                    ):
-                        country_match = False
+                    country_match = self.matches_country(ch, target_country)
 
                 if country_match:
                     name_match = filter_text in ch["name"].lower()
@@ -911,28 +947,9 @@ class Player:
 
         return "break"
 
-    def start_tuning_watchdog(self) -> None:
-        self.cancel_tuning_watchdog()
-        self.roll_watchdog_id = self.root.after(3500, self.force_tuning_timeout)
-
-    def cancel_tuning_watchdog(self) -> None:
-        if getattr(self, "roll_watchdog_id", None) is not None:
-            self.root.after_cancel(self.roll_watchdog_id or "")
-            self.roll_watchdog_id = None
-
-    def force_tuning_timeout(self) -> None:
-        self.roll_watchdog_id = None
-
-        if not self.tuning:
-            return
-
-        utils.print("[Watchdog] Stream took too long to load. Forcing skip...")
-        self.handle_tuning_failure()
-
     def play_random(self) -> None:
         self.is_roll = True
         utils.print("[Roll] Loading random stream...")
-        self.start_tuning_watchdog()
         self.tuner.play_random()
 
     def animate_roll_button(self) -> None:
@@ -947,36 +964,58 @@ class Player:
 
         self.roll_anim_job = self.root.after(500, restore_style)
 
-    def play_specific(self, channel: dict[str, Any], manual: bool = False) -> None:
+    def play_specific(
+        self, channel: dict[str, Any], manual: bool = False, force: bool = False
+    ) -> None:
         if manual:
             self.is_roll = False
 
-        self.start_tuning_watchdog()
-        self.tuner.play_specific(channel, manual)
+        self.tuner.play_specific(channel, manual, force)
 
     def cancel_tuning(self, event: Any = None) -> None:
-        self.cancel_tuning_watchdog()
         self.tuner.cancel_tuning(event)
 
     def copy_link(self) -> None:
-        if self.current_url != "":
-            try:
-                if self.is_wayland and shutil.which("wl-copy"):
-                    subprocess.run(
-                        ["wl-copy"],
-                        input=self.current_url.encode("utf-8"),
-                        check=True,
-                    )
-                else:
-                    subprocess.run(
-                        ["xclip", "-selection", "clipboard"],
-                        input=self.current_url.encode("utf-8"),
-                        check=True,
-                    )
+        if self.current_url == "":
+            return
 
-                self.show_message("URL Copied")
-            except Exception as e:
-                utils.print(f"Failed to copy to clipboard: {e}")
+        try:
+            url_bytes = self.current_url.encode("utf-8")
+
+            if self.is_wayland and shutil.which("wl-copy"):
+                subprocess.run(
+                    ["wl-copy"],
+                    input=url_bytes,
+                    env=self.original_env,
+                    check=True,
+                )
+            elif shutil.which("xclip"):
+                subprocess.run(
+                    ["xclip", "-selection", "clipboard"],
+                    input=url_bytes,
+                    check=True,
+                )
+            elif shutil.which("xsel"):
+                subprocess.run(
+                    ["xsel", "--clipboard", "--input"],
+                    input=url_bytes,
+                    check=True,
+                )
+            elif shutil.which("pbcopy"):
+                subprocess.run(
+                    ["pbcopy"],
+                    input=url_bytes,
+                    check=True,
+                )
+            else:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(self.current_url)
+                self.root.update()
+
+            self.show_message("URL Copied")
+        except Exception as e:
+            utils.print(f"Failed to copy to clipboard: {e}")
+            self.show_message("Copy failed")
 
     def paste_link(self) -> None:
         clip_text = ""
@@ -984,7 +1023,10 @@ class Player:
         if self.is_wayland and shutil.which("wl-paste"):
             try:
                 res = subprocess.run(
-                    ["wl-paste", "--no-newline"], capture_output=True, text=True
+                    ["wl-paste", "--no-newline"],
+                    capture_output=True,
+                    text=True,
+                    env=self.original_env,
                 )
 
                 if res.returncode == 0:
@@ -1062,13 +1104,7 @@ class Player:
                         self.stall_timeout_id = None
 
     def handle_idle_change(self, idx: int, is_idle: bool) -> None:
-        # Check if the inactive (tuning) player threw an idle status
-        if self.tuning and idx != self.active_idx:
-            if is_idle:
-                self.root.after(50, self.handle_tuning_failure)
-            return
-
-        if self.active_idx != idx or self.tuning:
+        if self.active_idx != idx or self.tuning or not self.current_url:
             return
 
         player = self.players[idx]
@@ -1083,31 +1119,16 @@ class Player:
                 self.root.after_cancel(self.stall_timeout_id)  # type: ignore
                 self.stall_timeout_id = None
 
-    def handle_tuning_failure(self) -> None:
-        self.cancel_tuning_watchdog()
-
-        if not self.tuning:
-            return
-
-        self.cancel_tuning()
-
-        if getattr(self, "is_roll", False):
-            utils.print("[Roll] Stream unreachable or timed out. Fast-rolling next...")
-            self.play_random()
-        else:
-            utils.print("[Player] Stream offline.")
-            self.show_message("Stream Offline")
-
     def reconnect_stream(self) -> None:
         self.stall_timeout_id = None
 
-        if self.tuning or not self.pending_channel:
+        if self.tuning or not self.current_channel:
             return
 
         if self.is_roll:
             self.play_random()
         else:
-            self.play_specific(self.pending_channel)
+            self.play_specific(self.current_channel, force=True)
 
     def toggle_globe(self) -> None:
         if self.globe_visible:
@@ -1122,7 +1143,7 @@ class Player:
         self.globe_visible = True
         script_path = os.path.join(os.path.dirname(__file__), "globe.py")
         cmd = [sys.executable, script_path, info.name]
-        env = os.environ.copy()
+        env = self.original_env.copy()
         env["PYTHONPATH"] = os.pathsep.join(sys.path)
         self.globe_process = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
         self.check_globe_process()
@@ -1130,8 +1151,10 @@ class Player:
         def send_initial_country(retries: int = 5) -> None:
             if self.globe_visible and retries > 0:
                 globe_code = self.current_country_code
+
                 if globe_code == "uk":
                     globe_code = "gb"
+
                 self.update_globe_country(globe_code)
                 self.root.after(1000, send_initial_country, retries - 1)
 
@@ -1165,10 +1188,30 @@ class Player:
             except Exception:
                 pass
 
-    def set_country_from_globe(self, country_name: str) -> None:
-        self.country_var.set(country_name)
+    def resolve_globe_country(self, country_payload: str) -> str:
+        code = ""
+        name = country_payload.strip()
+
+        if "|" in country_payload:
+            code_part, name_part = country_payload.split("|", 1)
+            code = code_part.strip().lower()
+            name = name_part.strip()
+
+        if code:
+            lookup_code = "uk" if code == "gb" else code
+
+            for ch in self.channels:
+                if (ch.get("country_code") or "").lower() == lookup_code:
+                    matched_name = ch.get("country_name") or ""
+                    return matched_name.title() if matched_name else lookup_code.upper()
+
+        return name
+
+    def set_country_from_globe(self, country_payload: str) -> None:
+        resolved = self.resolve_globe_country(country_payload)
+        self.country_var.set(resolved)
         self.country_entry.config(fg=data.fg_color)
-        self.on_country_var_change()
+        self.save_data()
         self.play_random()
 
     def check_globe_process(self) -> None:

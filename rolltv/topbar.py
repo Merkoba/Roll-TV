@@ -58,6 +58,7 @@ class Topbar:
         if os.path.exists(icon_path):
             try:
                 img = tk.PhotoImage(file=icon_path)
+                self.player.icon_img = img
                 self.player.root.iconphoto(True, img)
             except Exception as e:
                 utils.print(f"Could not load icon: {e}")
