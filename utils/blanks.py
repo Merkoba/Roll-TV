@@ -23,7 +23,7 @@ IMPORTS = (ast.Import, ast.ImportFrom)
 
 def stmt_start(node: ast.stmt) -> int:
     """First line of a statement, counting its decorators."""
-    decorators = getattr(node, "decorator_list", None) or []
+    decorators: list[ast.expr] = getattr(node, "decorator_list", None) or []
     return min([node.lineno] + [d.lineno for d in decorators])
 
 
