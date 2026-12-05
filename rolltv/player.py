@@ -61,10 +61,18 @@ class Player:
         self.root = root
         self.closing = False
         self.channels = channels
+
+        self.country_names = {
+            (ch.get("country_name") or "").lower()
+            for ch in channels
+            if ch.get("country_name")
+        }
+
         self.current_url = ""
         self.current_channel: dict[str, Any] | None = None
         self.icon_img: tk.PhotoImage | None = None
         self.tuning = False
+        self.capturing = False
         self.is_roll = False
         self.search_id = 0
         self.player_search_ids = {0: -1, 1: -1}
@@ -221,10 +229,61 @@ class Player:
             if reason in (mpv.MpvEventEndFile.ERROR, mpv.MpvEventEndFile.EOF):
                 self.schedule_ui(self.tuner.handle_stream_error, idx, current_id)
 
+    def get_cache_start(self, player: mpv.MPV, current_time: float) -> float | None:
+        # Earliest cached timestamp of the range containing the playback position.
+        try:
+            state = player.demuxer_cache_state
+        except Exception:
+            return None
+
+        if not isinstance(state, dict):
+            return None
+
+        ranges = state.get("seekable-ranges") or []
+
+        starts = [
+            r["start"]
+            for r in ranges
+            if isinstance(r, dict) and isinstance(r.get("start"), (int, float))
+        ]
+
+        if not starts:
+            return None
+
+        containing = [
+            r["start"]
+            for r in ranges
+            if isinstance(r, dict)
+            and isinstance(r.get("start"), (int, float))
+            and isinstance(r.get("end"), (int, float))
+            and r["start"] <= current_time <= r["end"] + 5
+        ]
+
+        return min(containing) if containing else min(starts)
+
+    def capture_filepath(self, ext: str) -> str:
+        captures_dir = args.captures or f"~/.config/{info.name}/captures"
+        capture_dir = os.path.expanduser(captures_dir)
+        os.makedirs(capture_dir, exist_ok=True)
+        now = datetime.datetime.now()
+        base = now.strftime("%d_%m_%Y") + f"_{int(time.time())}"
+        filepath = os.path.join(capture_dir, f"{base}.{ext}")
+        n = 2
+
+        while os.path.exists(filepath):
+            filepath = os.path.join(capture_dir, f"{base}_{n}.{ext}")
+            n += 1
+
+        return filepath
+
     def save_capture(self, duration: int) -> None:
+        if self.capturing:
+            self.show_message("Capture already in progress")
+            return
+
         player = self.players[self.active_idx]
 
-        if not player or getattr(player, "playback_time", None) is None:
+        if not self.current_url or getattr(player, "idle_active", True):
             self.show_message("No active stream")
             return
 
@@ -234,31 +293,86 @@ class Player:
             self.show_message("No active stream")
             return
 
-        start_time = max(0, current_time - duration)
         end_time = current_time
-        captures_dir = args.captures or f"~/.config/{info.name}/captures"
-        capture_dir = os.path.expanduser(captures_dir)
-        os.makedirs(capture_dir, exist_ok=True)
-        now = datetime.datetime.now()
-        filename = now.strftime("%d_%m_%Y") + f"_{int(time.time())}.mp4"
-        filepath = os.path.join(capture_dir, filename)
+        start_time = max(0.0, current_time - duration)
+        cache_start = self.get_cache_start(player, current_time)
+
+        if cache_start is not None:
+            start_time = max(start_time, cache_start)
+
+        available = end_time - start_time
+
+        if available < 1:
+            self.show_message("Nothing buffered to capture yet")
+            return
 
         try:
-            utils.print(f"Saving to: {filepath}")
-
-            player.command(
-                "dump-cache", f"{start_time:.3f}", f"{end_time:.3f}", filepath
-            )
-
-            if duration <= 60:
-                duration_str = f"{duration}s"
-            else:
-                duration_str = f"{duration // 60}m"
-
-            self.show_message(f"Saved {duration_str} capture")
-        except Exception as e:
+            filepath = self.capture_filepath("mp4")
+        except OSError as e:
             utils.print(f"Capture failed: {e}")
             self.show_message("Capture failed")
+            return
+
+        self.capturing = True
+        self.show_message("Saving capture...", auto_restore=False)
+
+        threading.Thread(
+            target=self.run_capture,
+            args=(player, start_time, end_time, filepath),
+            daemon=True,
+        ).start()
+
+    def run_capture(
+        self, player: mpv.MPV, start_time: float, end_time: float, filepath: str
+    ) -> None:
+        # dump-cache blocks until the file is written, so keep it off the UI thread.
+        # The mp4 muxer rejects some codecs, so fall back to Matroska if it fails.
+        def dump(path: str) -> bool:
+            utils.print(f"Saving to: {path}")
+
+            try:
+                player.command(
+                    "dump-cache", f"{start_time:.3f}", f"{end_time:.3f}", path
+                )
+            except Exception as e:
+                utils.print(f"Capture to {path} failed: {e}")
+
+            # An empty dump (no packets in range) still writes a tiny header-only file.
+            if os.path.exists(path) and os.path.getsize(path) > 4096:
+                return True
+
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+            return False
+
+        saved = dump(filepath)
+
+        if not saved and not self.closing:
+            saved = dump(os.path.splitext(filepath)[0] + ".mkv")
+
+        self.schedule_ui(self.finish_capture, saved, end_time - start_time)
+
+    def finish_capture(self, saved: bool, seconds: float) -> None:
+        self.capturing = False
+
+        if not saved:
+            self.show_message("Capture failed")
+            return
+
+        seconds = int(round(seconds))
+
+        if seconds < 60:
+            duration_str = f"{seconds}s"
+        elif seconds % 60 == 0:
+            duration_str = f"{seconds // 60}m"
+        else:
+            duration_str = f"{seconds // 60}m {seconds % 60}s"
+
+        self.show_message(f"Saved {duration_str} capture")
 
     def show_message(self, text: str, auto_restore: bool = True) -> None:
         self.name_label.config(text=text)
@@ -278,6 +392,12 @@ class Player:
             self.root.after_cancel(self.msg_timeout_id)
 
         self.msg_timeout_id = None
+
+        if self.tuning:
+            self.name_label.config(text="Tuning...")
+            self.flag_label.config(image="")
+            return
+
         self.name_label.config(text=self.current_channel_name)
 
         if getattr(self, "current_flag_img", None):
@@ -628,7 +748,15 @@ class Player:
         if normalized_target == normalized_code:
             return True
 
-        return len(target_country) > 2 and target_country in c_name
+        if len(target_country) <= 2:
+            return False
+
+        # A full country name must match exactly, so "niger" doesn't also pick
+        # "nigeria" and "guinea" doesn't pick "papua new guinea".
+        if target_country in self.country_names:
+            return target_country == c_name
+
+        return target_country in c_name
 
     def update_country_count(self) -> None:
         self.country_count_job = None
@@ -1125,6 +1253,14 @@ class Player:
         if self.tuning or not self.current_channel:
             return
 
+        # dump-cache freezes the mpv core, which looks like a stall. Check again later.
+        if self.capturing:
+            self.stall_timeout_id = self.root.after(
+                data.tuning_timeout, self.reconnect_stream
+            )
+
+            return
+
         if self.is_roll:
             self.play_random()
         else:
@@ -1151,7 +1287,7 @@ class Player:
         env = self.original_env.copy()
         env["PYTHONPATH"] = os.pathsep.join(sys.path)
         self.globe_process = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
-        self.check_globe_process()
+        self.check_globe_process(self.globe_process)
 
     def hide_globe(self) -> None:
         if not self.globe_visible:
@@ -1207,9 +1343,10 @@ class Player:
         self.save_data()
         self.play_random()
 
-    def check_globe_process(self) -> None:
-        if self.globe_visible and self.globe_process:
-            if self.globe_process.poll() is not None:
+    def check_globe_process(self, proc: Any) -> None:
+        # Bound to one process so reopening the globe doesn't stack poll loops.
+        if self.globe_visible and self.globe_process is proc:
+            if proc.poll() is not None:
                 self.hide_globe()
             else:
-                self.root.after(500, self.check_globe_process)
+                self.root.after(500, self.check_globe_process, proc)

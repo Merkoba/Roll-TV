@@ -54,6 +54,11 @@ class Tuner:
         self, channel: dict[str, Any], manual: bool = False, force: bool = False
     ) -> None:
         if not force and channel["url"] == self.player.current_url:
+            # Picking the channel already on screen aborts any tune in progress,
+            # otherwise the pending stream would still switch in afterwards.
+            if self.player.tuning:
+                self.cancel_tuning()
+
             return
 
         if manual and args.sound_fx:

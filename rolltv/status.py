@@ -62,10 +62,10 @@ class Status:
             h = getattr(player_mpv, "height", None)
             res = f"{w}x{h}" if w and h else "Unknown Res"
 
-            fps = getattr(
-                player_mpv,
-                "container_fps",
-                getattr(player_mpv, "estimated_vf_fps", None),
+            # python-mpv returns None for unavailable properties instead of raising,
+            # so getattr defaults never apply; chain the fallbacks explicitly.
+            fps = getattr(player_mpv, "container_fps", None) or getattr(
+                player_mpv, "estimated_vf_fps", None
             )
 
             fps_str = f"{fps:.0f} fps" if fps else "Unknown fps"
@@ -88,18 +88,14 @@ class Status:
             )
 
             vc = (
-                getattr(
-                    player_mpv, "video_format", getattr(player_mpv, "video_codec", None)
-                )
+                getattr(player_mpv, "video_format", None)
+                or getattr(player_mpv, "video_codec", None)
                 or "No Video"
             )
 
             ac = (
-                getattr(
-                    player_mpv,
-                    "audio_codec_name",
-                    getattr(player_mpv, "audio_codec", None),
-                )
+                getattr(player_mpv, "audio_codec_name", None)
+                or getattr(player_mpv, "audio_codec", None)
                 or "No Audio"
             )
 

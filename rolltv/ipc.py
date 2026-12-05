@@ -96,6 +96,12 @@ class IPCListener:
         self.running = False
 
         if self.server is not None:
+            # close() alone doesn't wake a thread blocked in accept() on Linux.
+            try:
+                self.server.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
             try:
                 self.server.close()
             except OSError:
