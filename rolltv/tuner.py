@@ -1,4 +1,3 @@
-import sys
 import time
 import random
 import threading
@@ -74,6 +73,7 @@ class Tuner:
                 for key, value in db_ch.items():
                     if key not in channel_copy or not channel_copy[key]:
                         channel_copy[key] = value
+
                 break
 
         self.player.stall_retries = 0
@@ -83,19 +83,27 @@ class Tuner:
         self.player.show_message("Tuning...", auto_restore=False)
         self.prepare_switch(channel_copy, self.player.search_id)
 
+    def standby_idx(self) -> int:
+        """Index of the player that isn't on screen, used to pre-buffer streams."""
+        return 1 if self.player.active_idx == 0 else 0
+
+    def stop_standby(self) -> None:
+        idx = self.standby_idx()
+        self.player.player_search_ids[idx] = -1
+        self.player.players[idx].stop()
+
+    def cancel_timeout(self) -> None:
+        if self.player.tuning_timeout is not None:
+            self.player.root.after_cancel(self.player.tuning_timeout)
+            self.player.tuning_timeout = None
+
     def cancel_tuning(self, event: Any = None) -> None:
         if not self.player.tuning:
             return
 
         self.player.tuning = False
-
-        if self.player.tuning_timeout is not None:
-            self.player.root.after_cancel(self.player.tuning_timeout)
-            self.player.tuning_timeout = None
-
-        next_idx = 1 if self.player.active_idx == 0 else 0
-        self.player.player_search_ids[next_idx] = -1
-        self.player.players[next_idx].stop()
+        self.cancel_timeout()
+        self.stop_standby()
         self.player.restore_channel_name()
 
     def find_live_stream(
@@ -214,19 +222,13 @@ class Tuner:
             pass
 
         found_event.set()
-
-        if sys.version_info >= (3, 9):
-            executor.shutdown(wait=False, cancel_futures=True)
-        else:
-            executor.shutdown(wait=False)
+        executor.shutdown(wait=False, cancel_futures=True)
 
         if not self.player.tuning or my_search_id != self.player.search_id:
             return
 
         if working_channel is not None:
-            self.player.schedule_ui(
-                self.prepare_switch, working_channel, my_search_id
-            )
+            self.player.schedule_ui(self.prepare_switch, working_channel, my_search_id)
         else:
             if self.player.is_roll and self.player.stall_retries < data.max_retries:
 
@@ -251,10 +253,8 @@ class Tuner:
             return
 
         self.player.pending_channel = channel
-        next_idx = 1 if self.player.active_idx == 0 else 0
-
-        if self.player.tuning_timeout is not None:
-            self.player.root.after_cancel(self.player.tuning_timeout)
+        next_idx = self.standby_idx()
+        self.cancel_timeout()
 
         self.player.tuning_timeout = self.player.root.after(
             data.tuning_timeout, lambda: self.handle_timeout(search_id)
@@ -272,12 +272,8 @@ class Tuner:
         ):
             return
 
-        if self.player.tuning_timeout is not None:
-            self.player.root.after_cancel(self.player.tuning_timeout)
-            self.player.tuning_timeout = None
-
-        self.player.player_search_ids[idx] = -1
-        self.player.players[idx].stop()
+        self.cancel_timeout()
+        self.stop_standby()
 
         if self.player.is_roll:
             if self.player.stall_retries < data.max_retries:
@@ -303,9 +299,7 @@ class Tuner:
 
         if self.player.stall_retries < max_attempts:
             self.player.stall_retries += 1
-            next_idx = 1 if self.player.active_idx == 0 else 0
-            self.player.player_search_ids[next_idx] = -1
-            self.player.players[next_idx].stop()
+            self.stop_standby()
             self.player.search_id += 1
             new_search_id = self.player.search_id
 
@@ -316,9 +310,7 @@ class Tuner:
                 self.prepare_switch(self.player.pending_channel, new_search_id)
         else:
             self.player.tuning = False
-            next_idx = 1 if self.player.active_idx == 0 else 0
-            self.player.player_search_ids[next_idx] = -1
-            self.player.players[next_idx].stop()
+            self.stop_standby()
 
             if self.player.is_roll:
                 self.player.show_message("Could not find a working stream.")
@@ -336,23 +328,14 @@ class Tuner:
     def commit_switch(self, ready_idx: int) -> None:
         self.player.tuning = False
         self.player.stall_retries = 0
-
-        if self.player.tuning_timeout is not None:
-            self.player.root.after_cancel(self.player.tuning_timeout)
-            self.player.tuning_timeout = None
-
-        if self.player.stall_timeout_id is not None:
-            self.player.root.after_cancel(self.player.stall_timeout_id)
-            self.player.stall_timeout_id = None
-
+        self.cancel_timeout()
+        self.player.cancel_stall_timer()
         self.player.active_idx = ready_idx
         self.player.frames[ready_idx].tkraise()
         self.player.players[ready_idx].mute = False
         self.player.playback_start_time = time.time()
-        old_idx = 1 if ready_idx == 0 else 0
         self.player.player_search_ids[ready_idx] = -1
-        self.player.player_search_ids[old_idx] = -1
-        self.player.players[old_idx].stop()
+        self.stop_standby()
 
         if self.player.pending_channel is None:
             return
@@ -373,19 +356,13 @@ class Tuner:
         )
 
         self.player.schedule_update_country_count()
-        globe_code = self.player.current_country_code
+        iso_code = utils.iso_code(c_code)
+        self.player.update_globe_country(iso_code)
 
-        if globe_code == "uk":
-            globe_code = "gb"
-
-        self.player.update_globe_country(globe_code)
-
-        if isinstance(c_code, str) and len(c_code) == 2:
-            c_code = "gb" if c_code.lower() == "uk" else c_code.lower()
-
+        if len(iso_code) == 2:
             threading.Thread(
                 target=self.player.flags.load_or_fetch,
-                args=(c_code, self.player.current_channel_name),
+                args=(iso_code, self.player.current_channel_name),
                 daemon=True,
             ).start()
         else:

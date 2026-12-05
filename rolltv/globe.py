@@ -1,62 +1,40 @@
+# Standalone pywebview process launched by the player; it talks back over IPC.
+
 import sys
 import json
 import webview
-import socket
-import tempfile
-import hashlib
 import os
 import threading
 import logging
+from typing import Any
+
+from rolltv.ipc import send_ipc_message
 
 
 class Api:
-    def __init__(self, app_name):
+    """Methods exposed to the page's JavaScript as window.pywebview.api."""
+
+    def __init__(self, app_name: str) -> None:
         self.app_name = app_name
 
-    def select_country(self, name):
-        try:
-            if os.name == "posix":
-                socket_path = os.path.join(
-                    tempfile.gettempdir(), f"{self.app_name}_ipc.sock"
-                )
-
-                client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                client.connect(socket_path)
-            else:
-                port = (
-                    50000
-                    + int(hashlib.md5(self.app_name.encode()).hexdigest(), 16) % 10000
-                )
-
-                client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                client.connect(("127.0.0.1", port))
-
-            client.sendall(f"COUNTRY:{name}".encode("utf-8"))
-            client.close()
-        except Exception:
-            pass
+    def select_country(self, name: str) -> None:
+        send_ipc_message(self.app_name, f"COUNTRY:{name}")
 
 
-def stdin_listener(window):
+def stdin_listener(window: Any) -> None:
+    """Apply COUNTRY:<code> lines from the player; close when stdin closes."""
+
     try:
         for line in sys.stdin:
+            line = line.strip()
+
+            if not line.startswith("COUNTRY:"):
+                continue
+
+            code = json.dumps(line.split(":", 1)[1])
+
             try:
-                line = line.strip()
-
-                if line.startswith("COUNTRY:"):
-                    parts = line.split(":", 1)
-                    code = parts[1] if len(parts) > 1 else ""
-                    encoded_code = json.dumps(code)
-                    window.evaluate_js(
-                        f"if (window.setCountry) window.setCountry({encoded_code});"
-                    )
-                else:
-                    parts = line.split(",")
-
-                    if len(parts) == 4:
-                        x, y, w, h = map(int, parts)
-                        window.resize(w, h)
-                        window.move(x, y)
+                window.evaluate_js(f"if (window.setCountry) window.setCountry({code});")
             except Exception:
                 pass
     except Exception:
@@ -229,27 +207,9 @@ if __name__ == "__main__":
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--disable-logging"
     os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
     os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
-    x, y, w, h = 0, 0, 800, 600
-    app_name = "rolltv"
-    initial_country = ""
-
-    if len(sys.argv) >= 6:
-        x, y, w, h = (
-            int(sys.argv[1]),
-            int(sys.argv[2]),
-            int(sys.argv[3]),
-            int(sys.argv[4]),
-        )
-
-        app_name = sys.argv[5]
-
-        if len(sys.argv) >= 7:
-            initial_country = sys.argv[6]
-    elif len(sys.argv) >= 2:
-        app_name = sys.argv[1]
-
-        if len(sys.argv) >= 3:
-            initial_country = sys.argv[2]
+    # Usage: globe.py <app_name> [initial_country_code]
+    app_name = sys.argv[1] if len(sys.argv) >= 2 else "rolltv"
+    initial_country = sys.argv[2] if len(sys.argv) >= 3 else ""
 
     initial_country_js = (
         json.dumps(initial_country.upper()) if initial_country else "null"
@@ -262,10 +222,8 @@ if __name__ == "__main__":
         "World",
         html=rendered_html,
         js_api=api,
-        width=w,
-        height=h,
-        x=x,
-        y=y,
+        width=800,
+        height=600,
         frameless=True,
         easy_drag=False,
         on_top=True,

@@ -15,6 +15,7 @@ from rolltv.data import data
 from rolltv.utils import utils
 from rolltv.sound import sound
 from rolltv.player import Player
+from rolltv.ipc import send_ipc_message
 
 LOCKS = []
 
@@ -129,7 +130,9 @@ def get_channels_data() -> Any:
         feeds_raw = f_feeds.result()
         countries_raw = f_countries.result()
 
-    channel_dict = {ch["id"]: ch for ch in channels_raw if isinstance(ch, dict) and "id" in ch}
+    channel_dict = {
+        ch["id"]: ch for ch in channels_raw if isinstance(ch, dict) and "id" in ch
+    }
 
     # Feeds are uniquely identified by (channel, id) because ids like "SD" and "HD" repeat across channels.
     feed_dict: dict[tuple[str, str], dict[str, Any]] = {}
@@ -196,7 +199,11 @@ def get_channels_data() -> Any:
                 }
             )
 
-    if len(merged) > 0:
+    # Don't cache a merge built from a failed fetch (e.g. no country names), or the
+    # gap would stick around until the cache expires.
+    complete = all([channels_raw, streams_raw, feeds_raw, countries_raw])
+
+    if merged and complete:
         try:
             write_cache_atomic(data.cache_merged, json.dumps(merged))
         except Exception as e:
@@ -225,7 +232,10 @@ def singleton() -> None:
         import fcntl
         import tempfile
 
-        lock_path = os.path.join(tempfile.gettempdir(), f"{app_name}.lock")
+        lock_path = os.path.join(
+            tempfile.gettempdir(), f"{app_name}_{os.getuid()}.lock"
+        )
+
         lock_file = open(lock_path, "a+")
 
         try:
@@ -239,26 +249,7 @@ def singleton() -> None:
 
 
 def trigger_raise() -> None:
-    import socket
-    import tempfile
-    import hashlib
-
-    app_name = info.name
-
-    try:
-        if os.name == "posix":
-            socket_path = os.path.join(tempfile.gettempdir(), f"{app_name}_ipc.sock")
-            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            client.connect(socket_path)
-        else:
-            port = 50000 + int(hashlib.md5(app_name.encode()).hexdigest(), 16) % 10000
-            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.connect(("127.0.0.1", port))
-
-        client.sendall("RAISE".encode("utf-8"))
-        client.close()
-    except Exception:
-        pass
+    send_ipc_message(info.name, "RAISE")
 
 
 def main() -> None:

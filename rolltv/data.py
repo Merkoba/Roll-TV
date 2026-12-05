@@ -36,7 +36,6 @@ class Data:
         self.status_font = ("Monospace", 12)
         self.any_language = "Language"
         self.max_history_items = 1000
-        self.max_country_items = 1000
         self.max_retries = 10
         self.width = 1200
         self.height = 800
@@ -45,7 +44,6 @@ class Data:
         self.recent_urls = 20
         self.menu_icon_size = 20
         self.scrollbar_color = "#72a2b4"
-        self.restore_name_delay = 500
 
 
 data = Data()

@@ -95,7 +95,6 @@ class Topbar:
 
         self.player.flag_label.pack(side=tk.LEFT, padx=(self.name_space, 0))
         self.player.flag_label.bind("<Button-1>", self.player.cancel_tuning)
-
         self.player.btn_frame = tk.Frame(self.player.top_frame, bg=data.bg_color)
         self.player.btn_frame.pack(side=tk.RIGHT, padx=(0, self.name_space))
 
@@ -130,7 +129,6 @@ class Topbar:
         self.player.country_entry.bind("<FocusIn>", self.player.on_country_focus_in)
         self.player.country_entry.bind("<FocusOut>", self.player.on_country_focus_out)
         self.player.country_entry.bind("<Return>", self.player.on_country_return)
-
         style = ttk.Style()
 
         if "clam" in style.theme_names():

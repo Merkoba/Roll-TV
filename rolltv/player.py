@@ -102,6 +102,7 @@ class Player:
         self.is_up_pressed = False
         self.is_down_pressed = False
         self.active_sidebar: str | None = None
+        self.fetching_flags: set[str] = set()
         self.stall_retries = 0
         self.country_placeholder = "Country"
         self.playback_start_time = time.time()
@@ -122,9 +123,7 @@ class Player:
         self.schedule_update_country_count()
         self.main_content_frame = tk.Frame(root, bg=data.bg_color)
         self.main_content_frame.pack(fill=tk.BOTH, expand=True)
-
         Sidebar(self)
-
         self.video_container = tk.Frame(self.main_content_frame, bg="black")
         self.video_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.video_container.grid_rowconfigure(0, weight=1)
@@ -159,7 +158,6 @@ class Player:
             )
 
             player.volume = self.current_volume
-
             self.frames.append(frame)
             self.players.append(player)
 
@@ -207,9 +205,7 @@ class Player:
                 current_id = self.player_search_ids[idx]
 
                 if current_id != -1 and self.tuning and idx != self.active_idx:
-                    self.schedule_ui(
-                        self.tuner.commit_switch_if_valid, idx, current_id
-                    )
+                    self.schedule_ui(self.tuner.commit_switch_if_valid, idx, current_id)
 
         @player.property_observer("core-idle")  # type: ignore
         def check_idle(name: str, value: Any) -> None:
@@ -230,38 +226,29 @@ class Player:
                 self.schedule_ui(self.tuner.handle_stream_error, idx, current_id)
 
     def get_cache_start(self, player: mpv.MPV, current_time: float) -> float | None:
-        # Earliest cached timestamp of the range containing the playback position.
-        try:
-            state = player.demuxer_cache_state
-        except Exception:
-            return None
+        """Return the start of the cached range holding the playback position."""
+        state = player.demuxer_cache_state
 
         if not isinstance(state, dict):
             return None
 
-        ranges = state.get("seekable-ranges") or []
+        starts: list[float] = []
 
-        starts = [
-            r["start"]
-            for r in ranges
-            if isinstance(r, dict) and isinstance(r.get("start"), (int, float))
-        ]
+        for r in state.get("seekable-ranges") or []:
+            start = r.get("start")
+            end = r.get("end")
 
-        if not starts:
-            return None
+            # The cache end can trail the playback position by a few seconds on live streams.
+            if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+                if start <= current_time <= end + 5:
+                    return float(start)
 
-        containing = [
-            r["start"]
-            for r in ranges
-            if isinstance(r, dict)
-            and isinstance(r.get("start"), (int, float))
-            and isinstance(r.get("end"), (int, float))
-            and r["start"] <= current_time <= r["end"] + 5
-        ]
+                starts.append(float(start))
 
-        return min(containing) if containing else min(starts)
+        return min(starts) if starts else None
 
     def capture_filepath(self, ext: str) -> str:
+        """Build a capture path that doesn't overwrite an earlier capture."""
         captures_dir = args.captures or f"~/.config/{info.name}/captures"
         capture_dir = os.path.expanduser(captures_dir)
         os.makedirs(capture_dir, exist_ok=True)
@@ -277,17 +264,19 @@ class Player:
         return filepath
 
     def save_capture(self, duration: int) -> None:
+        """Dump up to the last `duration` seconds of the active stream's cache."""
+
         if self.capturing:
             self.show_message("Capture already in progress")
             return
 
         player = self.players[self.active_idx]
 
-        if not self.current_url or getattr(player, "idle_active", True):
+        if not self.current_url or player.idle_active:
             self.show_message("No active stream")
             return
 
-        current_time = getattr(player, "playback_time", None)
+        current_time = player.playback_time
 
         if current_time is None or current_time <= 0:
             self.show_message("No active stream")
@@ -400,8 +389,8 @@ class Player:
 
         self.name_label.config(text=self.current_channel_name)
 
-        if getattr(self, "current_flag_img", None):
-            self.flag_label.config(image=self.current_flag_img)  # type: ignore
+        if self.current_flag_img:
+            self.flag_label.config(image=self.current_flag_img)
 
     def register_player_bindings(self, player: mpv.MPV) -> None:
         @player.on_key_press("MBTN_LEFT_DBL")  # type: ignore
@@ -475,8 +464,19 @@ class Player:
                     side=tk.RIGHT, fill=tk.Y, before=self.video_container
                 )
 
+    def focused_widget(self) -> Any:
+        """Return the focused widget, or None when Tk can't resolve it.
+
+        focus_get() raises KeyError while a combobox dropdown list has focus.
+        """
+
+        try:
+            return self.root.focus_get()
+        except KeyError:
+            return None
+
     def handle_escape(self, event: Any = None) -> None:
-        focused = self.root.focus_get()
+        focused = self.focused_widget()
 
         if focused == self.country_entry:
             current_country = self.country_var.get()
@@ -485,6 +485,7 @@ class Player:
                 self.country_var.set("")
             else:
                 self.root.focus_set()
+
             return
 
         if self.active_sidebar and not self.is_fullscreen:
@@ -552,7 +553,7 @@ class Player:
         if not self.active_sidebar:
             return None
 
-        focused = self.root.focus_get()
+        focused = self.focused_widget()
 
         if focused in (self.country_entry, self.sidebar_filter_entry, self.lang_cb):
             return None
@@ -608,7 +609,7 @@ class Player:
                 self.draw_sidebar_selection()
 
     def on_up_press(self, event: Any) -> str | None:
-        if self.root.focus_get() == self.lang_cb:
+        if self.focused_widget() == self.lang_cb:
             return None
 
         if self.up_release_job is not None:
@@ -629,7 +630,7 @@ class Player:
         return None
 
     def on_up_release(self, event: Any) -> str | None:
-        if self.root.focus_get() == self.lang_cb:
+        if self.focused_widget() == self.lang_cb:
             return None
 
         self.up_release_job = self.root.after(10, self.cancel_up_scroll)
@@ -655,7 +656,7 @@ class Player:
             )
 
     def on_down_press(self, event: Any) -> str | None:
-        if self.root.focus_get() == self.lang_cb:
+        if self.focused_widget() == self.lang_cb:
             return None
 
         if self.down_release_job is not None:
@@ -676,7 +677,7 @@ class Player:
         return None
 
     def on_down_release(self, event: Any) -> str | None:
-        if self.root.focus_get() == self.lang_cb:
+        if self.focused_widget() == self.lang_cb:
             return None
 
         self.down_release_job = self.root.after(10, self.cancel_down_scroll)
@@ -702,7 +703,7 @@ class Player:
             )
 
     def on_return_key(self, event: Any) -> str | None:
-        focused = self.root.focus_get()
+        focused = self.focused_widget()
 
         if focused in (self.country_entry, self.lang_cb):
             return None
@@ -740,12 +741,10 @@ class Player:
         self.country_count_job = self.root.after(1000, self.update_country_count)
 
     def matches_country(self, ch: dict[str, Any], target_country: str) -> bool:
-        c_code = (ch.get("country_code") or "").lower()
+        """Match a channel by country code (UK and GB both work) or country name."""
         c_name = (ch.get("country_name") or "").lower()
-        normalized_target = "uk" if target_country == "gb" else target_country
-        normalized_code = "uk" if c_code == "gb" else c_code
 
-        if normalized_target == normalized_code:
+        if utils.iso_code(target_country) == utils.iso_code(ch.get("country_code")):
             return True
 
         if len(target_country) <= 2:
@@ -886,6 +885,7 @@ class Player:
                 self.status.frame.pack(
                     side=tk.BOTTOM, fill=tk.X, before=self.main_content_frame
                 )
+
             self.status.update()
         else:
             self.status.frame.pack_forget()
@@ -963,7 +963,6 @@ class Player:
 
                     if len(self.sidebar_items) >= 200:
                         break
-
         elif self.active_sidebar == "country":
             target_country = self.country_var.get().strip().lower()
 
@@ -992,15 +991,11 @@ class Player:
                         if len(self.sidebar_items) >= 200:
                             break
 
-        if not hasattr(self, "fetching_flags"):
-            self.fetching_flags: set[Any] = set()
-
         for ch in self.sidebar_items:
             img = None
-            c_code = ch.get("country_code", "")
+            c_code = utils.iso_code(ch.get("country_code"))
 
-            if isinstance(c_code, str) and len(c_code) == 2:
-                c_code = "gb" if c_code.lower() == "uk" else c_code.lower()
+            if len(c_code) == 2:
                 flag_path = self.flags.get_path(c_code)
 
                 if os.path.exists(flag_path):
@@ -1011,6 +1006,7 @@ class Player:
                             )
                         except Exception:
                             pass
+
                     img = self.flags.flag_images.get(c_code)
                 else:
                     if c_code not in self.fetching_flags:
@@ -1187,65 +1183,60 @@ class Player:
             self.volume_down(event)
 
     def volume_up(self, event: Any = None) -> None:
-        player = self.players[self.active_idx]
-
-        if player:
-            current_vol = player.volume
-
-            if current_vol is not None:
-                self.current_volume = min(current_vol + 5, 100)
-
-                for p in self.players:
-                    p.volume = self.current_volume
-
-                player.show_text(f"Volume: {int(self.current_volume)}%")
+        self.change_volume(5)
 
     def volume_down(self, event: Any = None) -> None:
+        self.change_volume(-5)
+
+    def change_volume(self, delta: int) -> None:
+        """Step the volume on both players so a channel switch keeps the level."""
         player = self.players[self.active_idx]
+        current_vol = player.volume
 
-        if player:
-            current_vol = player.volume
+        if current_vol is None:
+            return
 
-            if current_vol is not None:
-                self.current_volume = max(current_vol - 5, 0)
+        self.current_volume = max(0, min(current_vol + delta, 100))
 
-                for p in self.players:
-                    p.volume = self.current_volume
+        for p in self.players:
+            p.volume = self.current_volume
 
-                player.show_text(f"Volume: {int(self.current_volume)}%")
+        player.show_text(f"Volume: {int(self.current_volume)}%")
 
     def toggle_pause(self, event: Any = None) -> None:
         player = self.players[self.active_idx]
 
-        if player:
-            if player.pause is not None:
-                player.pause = not player.pause
-                status = "Paused" if player.pause else "Playing"
-                player.show_text(status)
+        if player.pause is None:
+            return
 
-                if not player.pause:
-                    is_idle = getattr(player, "core_idle", False)
-                    self.handle_idle_change(self.active_idx, is_idle)
-                else:
-                    if getattr(self, "stall_timeout_id", None) is not None:
-                        self.root.after_cancel(self.stall_timeout_id)  # type: ignore
-                        self.stall_timeout_id = None
+        player.pause = not player.pause
+        player.show_text("Paused" if player.pause else "Playing")
+
+        if player.pause:
+            self.cancel_stall_timer()
+        else:
+            self.handle_idle_change(self.active_idx, bool(player.core_idle))
+
+    def cancel_stall_timer(self) -> None:
+        if self.stall_timeout_id is not None:
+            self.root.after_cancel(self.stall_timeout_id)
+            self.stall_timeout_id = None
 
     def handle_idle_change(self, idx: int, is_idle: bool) -> None:
+        """Reconnect the active stream if it stays stalled for too long."""
+
         if self.active_idx != idx or self.tuning or not self.current_url:
             return
 
         player = self.players[idx]
 
-        if is_idle and not getattr(player, "pause", False):
-            if getattr(self, "stall_timeout_id", None) is None:
+        if is_idle and not player.pause:
+            if self.stall_timeout_id is None:
                 self.stall_timeout_id = self.root.after(
                     data.tuning_timeout, self.reconnect_stream
                 )
         else:
-            if getattr(self, "stall_timeout_id", None) is not None:
-                self.root.after_cancel(self.stall_timeout_id)  # type: ignore
-                self.stall_timeout_id = None
+            self.cancel_stall_timer()
 
     def reconnect_stream(self) -> None:
         self.stall_timeout_id = None
@@ -1278,11 +1269,7 @@ class Player:
 
         self.globe_visible = True
         script_path = os.path.join(os.path.dirname(__file__), "globe.py")
-        globe_code = self.current_country_code
-
-        if globe_code == "uk":
-            globe_code = "gb"
-
+        globe_code = utils.iso_code(self.current_country_code)
         cmd = [sys.executable, script_path, info.name, globe_code]
         env = self.original_env.copy()
         env["PYTHONPATH"] = os.pathsep.join(sys.path)
@@ -1323,16 +1310,14 @@ class Player:
 
         if "|" in country_payload:
             code_part, name_part = country_payload.split("|", 1)
-            code = code_part.strip().lower()
+            code = utils.iso_code(code_part.strip())
             name = name_part.strip()
 
         if code:
-            lookup_code = "uk" if code == "gb" else code
-
             for ch in self.channels:
-                if (ch.get("country_code") or "").lower() == lookup_code:
+                if utils.iso_code(ch.get("country_code")) == code:
                     matched_name = ch.get("country_name") or ""
-                    return matched_name.title() if matched_name else lookup_code.upper()
+                    return matched_name.title() if matched_name else code.upper()
 
         return name
 

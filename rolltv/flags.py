@@ -11,11 +11,11 @@ class Flags:
     def __init__(self, player: Any) -> None:
         self.player = player
         self.flag_images: dict[str, tk.PhotoImage] = {}
+        self.flag_dir = os.path.expanduser(f"~/.config/{info.name}/flags")
+        os.makedirs(self.flag_dir, exist_ok=True)
 
     def get_path(self, c_code: str) -> str:
-        flag_dir = os.path.expanduser(f"~/.config/{info.name}/flags")
-        os.makedirs(flag_dir, exist_ok=True)
-        return os.path.join(flag_dir, f"{c_code}.png")
+        return os.path.join(self.flag_dir, f"{c_code}.png")
 
     def download_flag(self, c_code: str, flag_path: str) -> bool:
         url = f"https://flagcdn.com/24x18/{c_code}.png"

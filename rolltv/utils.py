@@ -1,4 +1,5 @@
 import sys
+from typing import Any
 import ctypes
 import ctypes.util
 
@@ -43,8 +44,14 @@ class Utils:
             else:
                 pass
 
-    def quote(self, items: list[str]) -> str:
-        return ", ".join(f"'{item}'" for item in items)
+    def iso_code(self, code: Any) -> str:
+        """Map an iptv-org country code to ISO 3166 (iptv-org uses UK, not GB)."""
+
+        if not isinstance(code, str):
+            return ""
+
+        code = code.lower()
+        return "gb" if code == "uk" else code
 
 
 utils = Utils()

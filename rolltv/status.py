@@ -32,7 +32,7 @@ class Status:
         self.label.config(text=text)
 
     def update_loop(self) -> None:
-        if getattr(self.player, "closing", False):
+        if self.player.closing:
             return
 
         try:
@@ -40,7 +40,7 @@ class Status:
         except Exception:
             pass
 
-        if not getattr(self.player, "closing", False):
+        if not self.player.closing:
             self.player.root.after(1000, self.update_loop)
 
     def update(self) -> None:
@@ -50,6 +50,7 @@ class Status:
         if self.player.tuning:
             return
 
+        # The first update runs from __init__, before the player has built its mpv instances.
         if not hasattr(self.player, "players") or not hasattr(
             self.player, "active_idx"
         ):
@@ -57,78 +58,66 @@ class Status:
 
         player_mpv = self.player.players[self.player.active_idx]
 
-        if player_mpv and getattr(player_mpv, "playback_time", None) is not None:
-            w = getattr(player_mpv, "width", None)
-            h = getattr(player_mpv, "height", None)
-            res = f"{w}x{h}" if w and h else "Unknown Res"
-
-            # python-mpv returns None for unavailable properties instead of raising,
-            # so getattr defaults never apply; chain the fallbacks explicitly.
-            fps = getattr(player_mpv, "container_fps", None) or getattr(
-                player_mpv, "estimated_vf_fps", None
-            )
-
-            fps_str = f"{fps:.0f} fps" if fps else "Unknown fps"
-            v_br = getattr(player_mpv, "video_bitrate", None) or 0
-            a_br = getattr(player_mpv, "audio_bitrate", None) or 0
-            tb = v_br + a_br
-
-            def fmt_br(b: float) -> str:
-                if b >= 1000000:
-                    return f"{b / 1000000:.1f}M"
-                elif b > 0:
-                    return f"{b / 1000:.0f}K"
-
-                return "0"
-
-            br_str = (
-                f"{fmt_br(tb)}bps (V:{fmt_br(v_br)} A:{fmt_br(a_br)})"
-                if tb > 0
-                else "Unknown bitrate"
-            )
-
-            vc = (
-                getattr(player_mpv, "video_format", None)
-                or getattr(player_mpv, "video_codec", None)
-                or "No Video"
-            )
-
-            ac = (
-                getattr(player_mpv, "audio_codec_name", None)
-                or getattr(player_mpv, "audio_codec", None)
-                or "No Audio"
-            )
-
-            vc = vc.upper() if isinstance(vc, str) else vc
-            ac = ac.upper() if isinstance(ac, str) else ac
-            audio_params = getattr(player_mpv, "audio_params", None)
-
-            if isinstance(audio_params, dict) and "samplerate" in audio_params:
-                ac += f" ({audio_params['samplerate'] / 1000:.1f}kHz)"
-
-            cache = getattr(player_mpv, "demuxer_cache_duration", None)
-            cache_val = float(cache) if isinstance(cache, (int, float)) else 0.0
-
-            drops = (getattr(player_mpv, "drop_frame_count", None) or 0) + (
-                getattr(player_mpv, "vo_drop_frame_count", None) or 0
-            )
-
-            elapsed = time.time() - getattr(
-                self.player, "playback_start_time", time.time()
-            )
-
-            if elapsed < 60:
-                play_time_str = f"{int(elapsed)}s"
-            elif elapsed < 3600:
-                play_time_str = f"{int(elapsed // 60)}m"
-            elif elapsed < 86400:
-                play_time_str = f"{elapsed / 3600:.1f}h"
-            else:
-                play_time_str = f"{elapsed / 86400:.1f}d"
-
-            hwdec = getattr(player_mpv, "hwdec_current", None)
-            hw_str = f"HW: {hwdec.upper()}" if isinstance(hwdec, str) and hwdec and hwdec != "no" else "SW"
-            status_text = f"{self.player.current_country} | {res} | {fps_str} | {br_str} | {vc} / {ac} | {hw_str} | Buf: {cache_val:.1f}s | Drops: {drops} | Time: {play_time_str}"
-            self.set_text(status_text)
-        else:
+        # python-mpv returns None for properties that are currently unavailable.
+        if player_mpv.playback_time is None:
             self.set_text("")
+            return
+
+        w = player_mpv.width
+        h = player_mpv.height
+        res = f"{w}x{h}" if w and h else "Unknown Res"
+        fps = player_mpv.container_fps or player_mpv.estimated_vf_fps
+        fps_str = f"{fps:.0f} fps" if fps else "Unknown fps"
+        v_br = player_mpv.video_bitrate or 0
+        a_br = player_mpv.audio_bitrate or 0
+        tb = v_br + a_br
+
+        br_str = (
+            f"{self.format_bitrate(tb)}bps (V:{self.format_bitrate(v_br)} A:{self.format_bitrate(a_br)})"
+            if tb > 0
+            else "Unknown bitrate"
+        )
+
+        vc = (player_mpv.video_format or "No Video").upper()
+        ac = (player_mpv.audio_codec_name or "No Audio").upper()
+        audio_params = player_mpv.audio_params
+
+        if isinstance(audio_params, dict) and "samplerate" in audio_params:
+            ac += f" ({audio_params['samplerate'] / 1000:.1f}kHz)"
+
+        cache_val = float(player_mpv.demuxer_cache_duration or 0)
+
+        # Frames dropped by the video output plus frames the decoder skipped.
+        drops = (player_mpv.frame_drop_count or 0) + (
+            player_mpv.decoder_frame_drop_count or 0
+        )
+
+        elapsed = time.time() - self.player.playback_start_time
+        hwdec = player_mpv.hwdec_current
+        hw_str = f"HW: {hwdec.upper()}" if hwdec and hwdec != "no" else "SW"
+
+        status_text = (
+            f"{self.player.current_country} | {res} | {fps_str} | {br_str} | "
+            f"{vc} / {ac} | {hw_str} | Buf: {cache_val:.1f}s | Drops: {drops} | "
+            f"Time: {self.format_elapsed(elapsed)}"
+        )
+
+        self.set_text(status_text)
+
+    def format_bitrate(self, b: float) -> str:
+        if b >= 1000000:
+            return f"{b / 1000000:.1f}M"
+        elif b > 0:
+            return f"{b / 1000:.0f}K"
+
+        return "0"
+
+    def format_elapsed(self, elapsed: float) -> str:
+        if elapsed < 60:
+            return f"{int(elapsed)}s"
+        elif elapsed < 3600:
+            return f"{int(elapsed // 60)}m"
+        elif elapsed < 86400:
+            return f"{elapsed / 3600:.1f}h"
+
+        return f"{elapsed / 86400:.1f}d"

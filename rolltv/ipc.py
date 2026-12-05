@@ -8,8 +8,35 @@ from typing import Any
 from rolltv.info import info
 
 
+def ipc_socket_path(app_name: str) -> str:
+    """Unix socket path, per user so two users on one machine don't collide."""
+    return os.path.join(tempfile.gettempdir(), f"{app_name}_{os.getuid()}_ipc.sock")
+
+
+def ipc_port(app_name: str) -> int:
+    """Localhost TCP port used instead of a Unix socket on Windows."""
+    return 50000 + int(hashlib.md5(app_name.encode()).hexdigest(), 16) % 10000
+
+
+def send_ipc_message(app_name: str, message: str) -> None:
+    """Send a one-shot message to the running instance, ignoring failures."""
+
+    try:
+        if os.name == "posix":
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(ipc_socket_path(app_name))
+        else:
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            client.connect(("127.0.0.1", ipc_port(app_name)))
+
+        with client:
+            client.sendall(message.encode("utf-8"))
+    except OSError:
+        pass
+
+
 class IPCListener:
-    def __init__(self, root: Any, player: Any = None) -> None:
+    def __init__(self, root: Any, player: Any) -> None:
         self.root = root
         self.player = player
         self.server: socket.socket | None = None
@@ -17,13 +44,7 @@ class IPCListener:
         self.running = False
 
     def schedule(self, func: Any, *args: Any) -> None:
-        if self.player and hasattr(self.player, "schedule_ui"):
-            self.player.schedule_ui(func, *args)
-        else:
-            try:
-                self.root.after(0, func, *args)
-            except Exception:
-                pass
+        self.player.schedule_ui(func, *args)
 
     def start(self) -> None:
         self.running = True
@@ -31,9 +52,7 @@ class IPCListener:
         def listener() -> None:
             if os.name == "posix":
                 # Unix Domain Socket for Linux/Mac (X11 & Wayland)
-                socket_path = os.path.join(
-                    tempfile.gettempdir(), f"{info.name}_ipc.sock"
-                )
+                socket_path = ipc_socket_path(info.name)
 
                 if os.path.exists(socket_path):
                     try:
@@ -52,9 +71,7 @@ class IPCListener:
                 self.socket_path = socket_path
             else:
                 # Localhost TCP Socket for Windows
-                port = (
-                    50000 + int(hashlib.md5(info.name.encode()).hexdigest(), 16) % 10000
-                )
+                port = ipc_port(info.name)
 
                 server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
@@ -75,17 +92,19 @@ class IPCListener:
 
                 try:
                     with conn:
-                        req_data = conn.recv(1024).decode("utf-8", errors="ignore").strip()
+                        req_data = (
+                            conn.recv(1024).decode("utf-8", errors="ignore").strip()
+                        )
 
                         if req_data == "RAISE":
                             # Safely trigger the Tkinter event from the background thread
                             self.schedule(self.raise_window)
                         elif req_data.startswith("COUNTRY:"):
-                            if self.player:
-                                country_payload = req_data.split(":", 1)[1]
-                                self.schedule(
-                                    self.player.set_country_from_globe, country_payload
-                                )
+                            country_payload = req_data.split(":", 1)[1]
+
+                            self.schedule(
+                                self.player.set_country_from_globe, country_payload
+                            )
                 except Exception:
                     continue
 
