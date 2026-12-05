@@ -20,7 +20,7 @@
       in {
         default = pythonPackages.buildPythonApplication {
           pname = "rolltv";
-          version = "13.0.0";
+          version = "14.0.0";
           pyproject = true;
 
           src = ./.;
