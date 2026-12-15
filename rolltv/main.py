@@ -5,19 +5,26 @@ import sys
 import gzip
 import json
 import time
+import locale
+import traceback
 import concurrent.futures
-import tkinter as tk
 import urllib.request
+from types import TracebackType
 from typing import Any
+
+from PyQt6.QtCore import Qt  # type: ignore
+from PyQt6.QtGui import QIcon  # type: ignore
+from PyQt6.QtWidgets import QApplication  # type: ignore
 
 from rolltv.info import info
 from rolltv.data import data
 from rolltv.utils import utils
 from rolltv.sound import sound
 from rolltv.player import Player
+from rolltv.style import build_stylesheet
 from rolltv.ipc import send_ipc_message
 
-LOCKS = []
+LOCKS: list[Any] = []
 
 
 def write_cache_atomic(cache_file: str, content: str) -> None:
@@ -40,7 +47,7 @@ def write_cache_atomic(cache_file: str, content: str) -> None:
 
 
 def read_json_file(cache_file: str) -> Any:
-    with open(cache_file, "r", encoding="utf-8") as f:
+    with open(cache_file, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -146,7 +153,7 @@ def get_channels_data() -> Any:
         f_id = feed.get("id")
 
         if f_channel and f_id:
-            feed_dict[(f_channel, f_id)] = feed
+            feed_dict[f_channel, f_id] = feed
 
         if f_channel and (feed.get("is_main") or f_channel not in main_feed_dict):
             main_feed_dict[f_channel] = feed
@@ -223,7 +230,7 @@ def singleton() -> None:
         last_error = ctypes.windll.kernel32.GetLastError()  # type: ignore
 
         if last_error == 183:
-            print(f"An instance of {app_name} is already running.")
+            utils.print(f"An instance of {app_name} is already running.")
             trigger_raise()
             sys.exit(1)
 
@@ -236,12 +243,12 @@ def singleton() -> None:
             tempfile.gettempdir(), f"{app_name}_{os.getuid()}.lock"
         )
 
-        lock_file = open(lock_path, "a+")
+        lock_file = open(lock_path, "a+", encoding="utf-8")
 
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            print(f"An instance of {app_name} is already running.")
+            utils.print(f"An instance of {app_name} is already running.")
             trigger_raise()
             sys.exit(1)
 
@@ -250,6 +257,32 @@ def singleton() -> None:
 
 def trigger_raise() -> None:
     send_ipc_message(info.name, "RAISE")
+
+
+def prepare_platform() -> None:
+    """Environment setup that has to happen before Qt starts."""
+
+    on_wayland = (
+        os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        or "WAYLAND_DISPLAY" in os.environ
+    )
+
+    # libmpv can only embed into another window ('wid') through X11, so on Wayland
+    # both Qt and libmpv are pushed onto XWayland.
+    if sys.platform.startswith("linux") and on_wayland:
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
+
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-logging")
+
+
+def report_exception(
+    exc_type: type[BaseException],
+    exc: BaseException,
+    tb: TracebackType | None,
+) -> None:
+    """Print unhandled errors. Without a hook, PyQt aborts the app on any of them."""
+    traceback.print_exception(exc_type, exc, tb)
 
 
 def main() -> None:
@@ -261,10 +294,34 @@ def main() -> None:
         sys.exit(1)
 
     utils.set_proc_name(info.name)
-    root = tk.Tk(className=info.name)
-    Player(root, channels)
+    prepare_platform()
+    sys.excepthook = report_exception
+
+    # Required for WebEngine (the globe) to be loaded after the app is created.
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+
+    app = QApplication(sys.argv[:1])
+
+    # Qt applies the user's locale, but libmpv refuses to start unless LC_NUMERIC is "C".
+    locale.setlocale(locale.LC_NUMERIC, "C")
+
+    app.setApplicationName(info.name)
+    app.setDesktopFileName(info.name)
+
+    # The desktop's own widget style can ignore parts of the stylesheet, so the
+    # built-in Fusion style is used as a base that looks the same everywhere.
+    app.setStyle("Fusion")
+    app.setStyleSheet(build_stylesheet())
+
+    icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
+
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QIcon(icon_path))
+
+    player = Player(channels)
     sound.create()
-    root.mainloop()
+    player.root.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

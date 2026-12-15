@@ -36,8 +36,7 @@ def send_ipc_message(app_name: str, message: str) -> None:
 
 
 class IPCListener:
-    def __init__(self, root: Any, player: Any) -> None:
-        self.root = root
+    def __init__(self, player: Any) -> None:
         self.player = player
         self.server: socket.socket | None = None
         self.socket_path: str | None = None
@@ -96,15 +95,9 @@ class IPCListener:
                             conn.recv(1024).decode("utf-8", errors="ignore").strip()
                         )
 
+                        # Hand the request over to the UI thread
                         if req_data == "RAISE":
-                            # Safely trigger the Tkinter event from the background thread
-                            self.schedule(self.raise_window)
-                        elif req_data.startswith("COUNTRY:"):
-                            country_payload = req_data.split(":", 1)[1]
-
-                            self.schedule(
-                                self.player.set_country_from_globe, country_payload
-                            )
+                            self.schedule(self.player.raise_window)
                 except Exception:
                     continue
 
@@ -135,16 +128,3 @@ class IPCListener:
                 pass
 
             self.socket_path = None
-
-    def raise_window(self) -> None:
-        if self.root.state() == "iconic":
-            self.root.deiconify()
-
-        if os.name == "posix":
-            self.root.withdraw()
-            self.root.deiconify()
-
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-topmost", False)
-        self.root.lift()
-        self.root.focus_force()

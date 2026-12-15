@@ -41,8 +41,6 @@ class Utils:
                 libc = ctypes.CDLL(libc_path)
                 name_bytes = name.encode("utf-8") + b"\0"
                 libc.prctl(self.pr_set_name, ctypes.c_char_p(name_bytes), 0, 0, 0)
-            else:
-                pass
 
     def iso_code(self, code: Any) -> str:
         """Map an iptv-org country code to ISO 3166 (iptv-org uses UK, not GB)."""

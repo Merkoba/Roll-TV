@@ -17,9 +17,9 @@ class Tuner:
         self.player = player
 
     def start_roll_search(self, search_id: int) -> None:
-        # Grab Tkinter variables and history snapshot safely in the main UI thread
-        sel_lang = self.player.selected_lang.get()
-        target_country = self.player.country_var.get().strip().lower()
+        # Read the widgets and snapshot the history here, in the main UI thread
+        sel_lang = self.player.lang_cb.currentText()
+        target_country = self.player.country_text()
         recent_urls = {ch["url"] for ch in self.player.history[-data.recent_urls :]}
 
         thread = threading.Thread(
@@ -93,11 +93,10 @@ class Tuner:
         self.player.players[idx].stop()
 
     def cancel_timeout(self) -> None:
-        if self.player.tuning_timeout is not None:
-            self.player.root.after_cancel(self.player.tuning_timeout)
-            self.player.tuning_timeout = None
+        self.player.cancel(self.player.tuning_timeout)
+        self.player.tuning_timeout = None
 
-    def cancel_tuning(self, event: Any = None) -> None:
+    def cancel_tuning(self) -> None:
         if not self.player.tuning:
             return
 
@@ -125,10 +124,7 @@ class Tuner:
                 if target_code in (ch.get("languages") or [])
             ]
 
-        if (
-            target_country != ""
-            and target_country != self.player.country_placeholder.lower()
-        ):
+        if target_country != "":
             valid_channels = [
                 ch
                 for ch in valid_channels
@@ -229,24 +225,23 @@ class Tuner:
 
         if working_channel is not None:
             self.player.schedule_ui(self.prepare_switch, working_channel, my_search_id)
+        elif self.player.is_roll and self.player.stall_retries < data.max_retries:
+
+            def retry_find() -> None:
+                if not self.player.tuning or my_search_id != self.player.search_id:
+                    return
+
+                self.player.stall_retries += 1
+                self.player.search_id += 1
+                self.start_roll_search(self.player.search_id)
+
+            self.player.schedule_ui(retry_find)
         else:
-            if self.player.is_roll and self.player.stall_retries < data.max_retries:
+            self.player.schedule_ui(self.reset_button)
 
-                def retry_find() -> None:
-                    if not self.player.tuning or my_search_id != self.player.search_id:
-                        return
-
-                    self.player.stall_retries += 1
-                    self.player.search_id += 1
-                    self.start_roll_search(self.player.search_id)
-
-                self.player.schedule_ui(retry_find)
-            else:
-                self.player.schedule_ui(self.reset_button)
-
-                self.player.schedule_ui(
-                    self.player.show_message, "Could not find a working stream."
-                )
+            self.player.schedule_ui(
+                self.player.show_message, "Could not find a working stream."
+            )
 
     def prepare_switch(self, channel: dict[str, Any], search_id: int) -> None:
         if not self.player.tuning or search_id != self.player.search_id:
@@ -256,8 +251,8 @@ class Tuner:
         next_idx = self.standby_idx()
         self.cancel_timeout()
 
-        self.player.tuning_timeout = self.player.root.after(
-            data.tuning_timeout, lambda: self.handle_timeout(search_id)
+        self.player.tuning_timeout = self.player.later(
+            data.tuning_timeout, self.handle_timeout, search_id
         )
 
         self.player.player_search_ids[next_idx] = search_id
@@ -331,7 +326,7 @@ class Tuner:
         self.cancel_timeout()
         self.player.cancel_stall_timer()
         self.player.active_idx = ready_idx
-        self.player.frames[ready_idx].tkraise()
+        self.player.raise_frame(ready_idx)
         self.player.players[ready_idx].mute = False
         self.player.playback_start_time = time.time()
         self.player.player_search_ids[ready_idx] = -1

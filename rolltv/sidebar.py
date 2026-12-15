@@ -1,177 +1,97 @@
-import tkinter as tk
-from tkinter import ttk
 from typing import Any
 
-from rolltv.data import data
+from PyQt6.QtCore import QSize, Qt  # type: ignore
+from PyQt6.QtWidgets import (  # type: ignore
+    QFrame,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPushButton,
+    QVBoxLayout,
+)
+
 from rolltv.info import info
+from rolltv.window import HoverButton
 
 
 class Sidebar:
+    """Builds the left menu and the right channel list. The player places them."""
+
     def __init__(self, player: Any) -> None:
         self.player = player
         self.create_menu_sidebar()
         self.create_main_sidebar()
 
     def create_menu_sidebar(self) -> None:
-        self.player.menu_sidebar_frame = tk.Frame(
-            self.player.main_content_frame,
-            bg=data.btn_bg,
-            width=200,
-            bd=0,
-            highlightthickness=0,
-        )
-
-        self.player.menu_sidebar_frame.pack_propagate(False)
+        self.player.menu_sidebar_frame = QFrame()
+        self.player.menu_sidebar_frame.setObjectName("menu_sidebar")
+        self.player.menu_sidebar_frame.setFixedWidth(200)
+        self.menu_layout = QVBoxLayout(self.player.menu_sidebar_frame)
+        self.menu_layout.setContentsMargins(8, 8, 8, 12)
+        self.menu_layout.setSpacing(2)
         self.main_menu_item("Toggle FX", self.player.toggle_sound_fx)
         self.main_menu_item("Toggle Status", self.player.toggle_status)
+        self.menu_separator()
         self.main_menu_item("Save 30 Seconds", lambda: self.player.save_capture(30))
         self.main_menu_item("Save 60 Seconds", lambda: self.player.save_capture(60))
         self.main_menu_item("Save 5 Minutes", lambda: self.player.save_capture(300))
         self.main_menu_item("Save 10 Minutes", lambda: self.player.save_capture(600))
-        exit_btn = self.main_menu_item("Exit", self.player.exit_app)
-        exit_btn.bind("<Enter>", lambda e: exit_btn.config(text="Exit (Bye!)"))
-        exit_btn.bind("<Leave>", lambda e: exit_btn.config(text="Exit"))
+        self.menu_separator()
+        exit_btn = HoverButton("Exit", "Exit (Bye!)")
+        self.main_menu_item("Exit", self.player.exit_app, exit_btn)
+        self.menu_layout.addStretch(1)
+        self.player.sidebar_version_label = QLabel(f"v{info.version}")
+        self.player.sidebar_version_label.setObjectName("version_label")
+        self.menu_layout.addWidget(self.player.sidebar_version_label)
 
-        self.player.sidebar_version_label = tk.Label(
-            self.player.menu_sidebar_frame,
-            text=f"v{info.version}",
-            font=data.font_ui,
-            bg=data.btn_bg,
-            fg=data.info_fg,
-            anchor="w",
-        )
+    def menu_separator(self) -> None:
+        """Add a thin line between groups of menu entries."""
+        line = QFrame()
+        line.setObjectName("menu_separator")
+        self.menu_layout.addSpacing(6)
+        self.menu_layout.addWidget(line)
+        self.menu_layout.addSpacing(6)
 
-        self.player.sidebar_version_label.pack(
-            side=tk.BOTTOM, fill=tk.X, padx=10, pady=10
-        )
+    def main_menu_item(
+        self, text: str, command: Any, btn: QPushButton | None = None
+    ) -> QPushButton:
+        """Add an entry to the left menu, optionally using a ready-made button."""
 
-    def main_menu_item(self, text: str, command: Any) -> tk.Button:
-        btn = tk.Button(
-            self.player.menu_sidebar_frame,
-            text=text,
-            command=command,
-            font=data.font_ui,
-            bg=data.btn_bg,
-            fg=data.fg_color,
-            activebackground=data.btn_active,
-            activeforeground=data.accent_color,
-            relief=tk.FLAT,
-            highlightbackground=data.btn_border,
-            highlightthickness=0,
-            cursor="hand2",
-            bd=0,
-            padx=12,
-            pady=4,
-            anchor="w",
-        )
+        if btn is None:
+            btn = QPushButton(text)
 
-        btn.pack(fill=tk.X, padx=10, pady=5)
-        btn.bind("<Enter>", lambda e: btn.config(bg=data.btn_active), add="+")
-        btn.bind("<Leave>", lambda e: btn.config(bg=data.btn_bg), add="+")
+        btn.setObjectName("menu_item")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.clicked.connect(lambda: command())
+        self.menu_layout.addWidget(btn)
         return btn
 
     def create_main_sidebar(self) -> None:
-        self.player.sidebar_frame = tk.Frame(
-            self.player.main_content_frame,
-            bg=data.btn_bg,
-            width=300,
-            bd=0,
-            highlightthickness=0,
+        self.player.sidebar_frame = QFrame()
+        self.player.sidebar_frame.setObjectName("sidebar")
+        self.player.sidebar_frame.setFixedWidth(300)
+        layout = QVBoxLayout(self.player.sidebar_frame)
+        layout.setContentsMargins(10, 10, 6, 10)
+        layout.setSpacing(8)
+        self.player.sidebar_filter_entry = QLineEdit()
+        self.player.sidebar_filter_entry.setPlaceholderText("Filter")
+
+        self.player.sidebar_filter_entry.textChanged.connect(
+            self.player.on_sidebar_filter_change
         )
 
-        self.player.sidebar_frame.pack_propagate(False)
-        self.player.sidebar_filter_placeholder = "Filter"
+        layout.addWidget(self.player.sidebar_filter_entry)
+        self.player.sidebar_listbox = QListWidget()
+        self.player.sidebar_listbox.setIconSize(QSize(24, 18))
 
-        self.player.history_filter_var = tk.StringVar(
-            value=self.player.sidebar_filter_placeholder
+        # The player drives the selection from the keyboard, so the list never
+        # takes focus itself.
+        self.player.sidebar_listbox.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.player.sidebar_listbox.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
 
-        self.player.history_filter_var.trace_add("write", self.player.update_sidebar)
-
-        self.player.country_filter_var = tk.StringVar(
-            value=self.player.sidebar_filter_placeholder
-        )
-
-        self.player.country_filter_var.trace_add("write", self.player.update_sidebar)
-
-        self.player.sidebar_filter_frame = tk.Frame(
-            self.player.sidebar_frame,
-            bg=data.input_bg,
-            highlightbackground=data.btn_border,
-            highlightcolor=data.accent_color,
-            highlightthickness=1,
-            bd=0,
-        )
-
-        self.player.sidebar_filter_entry = tk.Entry(
-            self.player.sidebar_filter_frame,
-            textvariable=self.player.history_filter_var,
-            font=data.font_ui,
-            bg=data.input_bg,
-            fg="gray",
-            insertbackground=data.accent_color,
-            relief=tk.FLAT,
-            highlightthickness=0,
-            bd=0,
-        )
-
-        self.player.sidebar_filter_entry.pack(fill=tk.X, padx=8, pady=4)
-
-        self.player.sidebar_filter_entry.bind(
-            "<FocusIn>", self.player.on_sidebar_filter_focus_in
-        )
-
-        self.player.sidebar_filter_entry.bind(
-            "<FocusOut>", self.player.on_sidebar_filter_focus_out
-        )
-
-        self.player.sidebar_listbox_frame = tk.Frame(
-            self.player.sidebar_frame, bg=data.btn_bg
-        )
-
-        self.player.sidebar_listbox_frame.pack(fill=tk.BOTH, expand=True)
-        style = ttk.Style()
-
-        style.configure(
-            "Sidebar.Treeview",
-            background=data.btn_bg,
-            foreground=data.fg_color,
-            fieldbackground=data.btn_bg,
-            borderwidth=0,
-            bordercolor=data.btn_bg,
-            lightcolor=data.btn_bg,
-            darkcolor=data.btn_bg,
-            font=data.font_ui,
-            rowheight=24,
-        )
-
-        style.map(
-            "Sidebar.Treeview",
-            background=[("selected", data.list_select_bg)],
-            foreground=[("selected", data.fg_color)],
-        )
-
-        self.player.sidebar_listbox = ttk.Treeview(
-            self.player.sidebar_listbox_frame,
-            style="Sidebar.Treeview",
-            show="tree",
-            selectmode="browse",
-        )
-
-        self.player.scrollbar = tk.Scrollbar(
-            self.player.sidebar_listbox_frame,
-            command=self.player.sidebar_listbox.yview,
-            bg=data.scrollbar_color,
-            bd=0,
-            highlightthickness=0,
-            relief=tk.FLAT,
-        )
-
-        self.player.sidebar_listbox.config(yscrollcommand=self.player.scrollbar.set)
-        self.player.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-        self.player.sidebar_listbox.pack(
-            side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10
-        )
-
-        self.player.sidebar_listbox.bind("<Button-1>", self.player.on_sidebar_click)
+        self.player.sidebar_listbox.itemClicked.connect(self.player.on_sidebar_click)
+        layout.addWidget(self.player.sidebar_listbox, 1)

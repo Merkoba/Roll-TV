@@ -1,8 +1,10 @@
 import os
 import threading
-import tkinter as tk
 import urllib.request
 from typing import Any
+
+from PyQt6.QtCore import Qt  # type: ignore
+from PyQt6.QtGui import QIcon, QPixmap  # type: ignore
 
 from rolltv.info import info
 
@@ -10,7 +12,13 @@ from rolltv.info import info
 class Flags:
     def __init__(self, player: Any) -> None:
         self.player = player
-        self.flag_images: dict[str, tk.PhotoImage] = {}
+        self.flag_images: dict[str, QIcon] = {}
+
+        # Stands in for a missing flag so every sidebar row lines up.
+        blank = QPixmap(24, 18)
+        blank.fill(Qt.GlobalColor.transparent)
+        self.blank_icon = QIcon(blank)
+
         self.flag_dir = os.path.expanduser(f"~/.config/{info.name}/flags")
         os.makedirs(self.flag_dir, exist_ok=True)
 
@@ -61,11 +69,27 @@ class Flags:
         if self.player.current_channel_name != expected_name:
             return
 
-        try:
-            self.player.current_flag_img = tk.PhotoImage(file=flag_path)
-            self.player.flag_label.config(image=self.player.current_flag_img)
-        except Exception:
+        pixmap = QPixmap(flag_path)
+
+        if pixmap.isNull():
             self.clear()
+            return
+
+        self.player.current_flag_img = pixmap
+        self.player.flag_label.setPixmap(pixmap)
+
+    def load_icon(self, c_code: str) -> QIcon | None:
+        """Return the cached sidebar icon for a flag that is already on disk."""
+
+        if c_code not in self.flag_images:
+            pixmap = QPixmap(self.get_path(c_code))
+
+            if pixmap.isNull():
+                return None
+
+            self.flag_images[c_code] = QIcon(pixmap)
+
+        return self.flag_images[c_code]
 
     def clear_if_expected(self, expected_name: str) -> None:
         if self.player.current_channel_name == expected_name:
@@ -73,7 +97,7 @@ class Flags:
 
     def clear(self) -> None:
         self.player.current_flag_img = None
-        self.player.flag_label.config(image="")
+        self.player.flag_label.clear()
 
     def fetch_only(self, c_code: str) -> None:
         flag_path = self.get_path(c_code)
@@ -83,9 +107,7 @@ class Flags:
                 if self.download_flag(c_code, flag_path):
 
                     def update_images() -> None:
-                        try:
-                            self.flag_images[c_code] = tk.PhotoImage(file=flag_path)
-                        except Exception:
+                        if self.load_icon(c_code) is None:
                             return
 
                         if self.player.active_sidebar:

@@ -1,50 +1,24 @@
-# Standalone pywebview process launched by the player; it talks back over IPC.
+# The interactive globe popup. Imported lazily, since it pulls in WebEngine.
 
-import sys
 import json
-import webview
-import os
-import threading
-import logging
-from typing import Any
+import time
 
-from rolltv.ipc import send_ipc_message
+from PyQt6.QtCore import (  # type: ignore
+    QFile,
+    QIODevice,
+    QObject,
+    QPoint,
+    Qt,
+    pyqtSignal,
+    pyqtSlot,
+)
+from PyQt6.QtGui import QColor, QHideEvent  # type: ignore
+from PyQt6.QtWebChannel import QWebChannel  # type: ignore
+from PyQt6.QtWebEngineCore import QWebEngineScript  # type: ignore
+from PyQt6.QtWebEngineWidgets import QWebEngineView  # type: ignore
+from PyQt6.QtWidgets import QVBoxLayout, QWidget  # type: ignore
 
-
-class Api:
-    """Methods exposed to the page's JavaScript as window.pywebview.api."""
-
-    def __init__(self, app_name: str) -> None:
-        self.app_name = app_name
-
-    def select_country(self, name: str) -> None:
-        send_ipc_message(self.app_name, f"COUNTRY:{name}")
-
-
-def stdin_listener(window: Any) -> None:
-    """Apply COUNTRY:<code> lines from the player; close when stdin closes."""
-
-    try:
-        for line in sys.stdin:
-            line = line.strip()
-
-            if not line.startswith("COUNTRY:"):
-                continue
-
-            code = json.dumps(line.split(":", 1)[1])
-
-            try:
-                window.evaluate_js(f"if (window.setCountry) window.setCountry({code});")
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-    try:
-        window.destroy()
-    except Exception:
-        pass
-
+from rolltv.data import data
 
 html = """
 <!DOCTYPE html>
@@ -56,7 +30,9 @@ html = """
 
     <style>
         body { margin: 0; padding: 0; background-color: #1A1B26; overflow: hidden; }
-        #hover-tooltip { position: absolute; top: 10px; right: 15px; color: white; font-family: sans-serif; pointer-events: none; z-index: 10; font-size: 20px }
+        #hover-tooltip { position: absolute; top: 14px; left: 16px; color: #E2E2E2; font-family: Roboto, sans-serif; font-weight: bold; pointer-events: none; z-index: 10; font-size: 18px }
+        #close-btn { position: absolute; top: 10px; right: 10px; width: 30px; height: 30px; padding: 0; z-index: 10; border-radius: 15px; border: 1px solid #3B4261; background: rgba(36, 40, 59, 0.9); color: #E2E2E2; font-size: 18px; line-height: 26px; cursor: pointer }
+        #close-btn:hover { background: #7AA2F7; border-color: #7AA2F7; color: #1A1B26 }
     </style>
 
     <script>
@@ -70,6 +46,7 @@ html = """
 </head>
 
 <body>
+    <button id="close-btn" title="Close">&times;</button>
     <div id="hover-tooltip"></div>
     <div id="globeViz"></div>
 
@@ -81,6 +58,27 @@ html = """
         let currentHover = null;
         let isUserDragging = false;
         let hasUserDragged = false;
+
+        // The Python side registers a "bridge" object on the web channel.
+        if (typeof QWebChannel !== "undefined" && typeof qt !== "undefined") {
+            new QWebChannel(qt.webChannelTransport, channel => {
+                window.bridge = channel.objects.bridge;
+            });
+        }
+
+        function closeGlobe() {
+            if (window.bridge) {
+                window.bridge.close_globe();
+            }
+        }
+
+        document.getElementById("close-btn").addEventListener("click", closeGlobe);
+
+        window.addEventListener("keydown", event => {
+            if (event.key === "Escape") {
+                closeGlobe();
+            }
+        });
 
         const globeEl = document.getElementById("globeViz");
 
@@ -164,13 +162,13 @@ html = """
                     })
 
                     .onPolygonClick(clickedPoly => {
-                        if (window.pywebview) {
+                        if (window.bridge) {
                             const props = clickedPoly.properties || {};
                             const candidates = [props.ISO_A2, props.ISO_A2_EH, props.WB_A2];
                             const code = candidates.find(c => typeof c === "string" && c.length === 2 && c !== "-99") || "";
                             const name = props.ADMIN || "";
                             const payload = code ? `${code}|${name}` : name;
-                            window.pywebview.api.select_country(payload);
+                            window.bridge.select_country(payload);
                         }
                     })
 
@@ -197,46 +195,100 @@ html = """
 </html>
 """
 
-if __name__ == "__main__":
-    # Silence pywebview logger and GTK import warnings
-    logging.getLogger("pywebview").setLevel(logging.CRITICAL)
 
-    if sys.platform.startswith("linux") and os.environ.get("WAYLAND_DISPLAY"):
-        os.environ.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
+# Exposed to the page's JavaScript as window.bridge.
+class GlobeBridge(QObject):  # type: ignore
+    country_selected = pyqtSignal(str)
+    close_requested = pyqtSignal()
 
-    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--disable-logging"
-    os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
-    os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
-    # Usage: globe.py <app_name> [initial_country_code]
-    app_name = sys.argv[1] if len(sys.argv) >= 2 else "rolltv"
-    initial_country = sys.argv[2] if len(sys.argv) >= 3 else ""
+    @pyqtSlot(str)  # type: ignore
+    def select_country(self, payload: str) -> None:
+        self.country_selected.emit(payload)
 
-    initial_country_js = (
-        json.dumps(initial_country.upper()) if initial_country else "null"
-    )
+    @pyqtSlot()  # type: ignore
+    def close_globe(self) -> None:
+        self.close_requested.emit()
 
-    rendered_html = html.replace("__INITIAL_COUNTRY__", initial_country_js)
-    api = Api(app_name)
 
-    window = webview.create_window(
-        "World",
-        html=rendered_html,
-        js_api=api,
-        width=800,
-        height=600,
-        frameless=True,
-        easy_drag=False,
-        on_top=True,
-        background_color="#1A1B26",
-    )
+def channel_script() -> QWebEngineScript:
+    """User script that defines QWebChannel in the page before its own scripts run."""
+    source = ""
+    js_file = QFile(":/qtwebchannel/qwebchannel.js")
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    icon_path = os.path.join(script_dir, "icon.png")
-    threading.Thread(target=stdin_listener, args=(window,), daemon=True).start()
+    if js_file.open(QIODevice.OpenModeFlag.ReadOnly):
+        source = bytes(js_file.readAll()).decode("utf-8")
+        js_file.close()
 
-    if os.path.exists(icon_path):
-        webview.start(icon=icon_path)
-    else:
-        webview.start()
+    script = QWebEngineScript()
+    script.setName("qwebchannel")
+    script.setSourceCode(source)
+    script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+    script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+    return script
 
-    os._exit(0)
+
+# Popup showing the globe. Clicking anywhere outside of it dismisses it.
+class Globe(QWidget):  # type: ignore
+    def __init__(self, initial_country: str) -> None:
+        super().__init__(None, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.hidden_at = 0.0
+        self.resize(720, 540)
+        self.setStyleSheet(f"background-color: {data.border_hover};")
+        layout = QVBoxLayout(self)
+
+        # The 1px margin shows the widget's own background as a border.
+        layout.setContentsMargins(1, 1, 1, 1)
+
+        self.view = QWebEngineView(self)
+        layout.addWidget(self.view)
+        self.bridge = GlobeBridge(self)
+        self.channel = QWebChannel(self)
+        self.channel.registerObject("bridge", self.bridge)
+        self.page = self.view.page()
+
+        if self.page is None:
+            return
+
+        self.page.setBackgroundColor(QColor(data.bg_color))
+        self.page.setWebChannel(self.channel)
+        scripts = self.page.scripts()
+
+        if scripts is not None:
+            scripts.insert(channel_script())
+
+        initial_country_js = (
+            json.dumps(initial_country.upper()) if initial_country else "null"
+        )
+
+        self.view.setHtml(html.replace("__INITIAL_COUNTRY__", initial_country_js))
+
+    def set_country(self, code: str) -> None:
+        """Highlight a country and rotate the globe to it."""
+
+        if self.page is not None:
+            self.page.runJavaScript(
+                f"if (window.setCountry) window.setCountry({json.dumps(code)});"
+            )
+
+    def popup_at(self, anchor: QWidget) -> None:
+        """Open just below a widget, right edges aligned, kept inside its screen."""
+        corner = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height() + 8))
+        x = corner.x() - self.width()
+        y = corner.y()
+        screen = anchor.screen()
+
+        if screen is not None:
+            area = screen.availableGeometry()
+            x = max(area.left(), min(x, area.right() - self.width()))
+            y = max(area.top(), min(y, area.bottom() - self.height()))
+
+        self.move(x, y)
+        self.show()
+
+    def just_closed(self) -> bool:
+        """True right after the popup was dismissed."""
+        return time.monotonic() - self.hidden_at < 0.3
+
+    def hideEvent(self, a0: QHideEvent | None) -> None:
+        self.hidden_at = time.monotonic()
+        super().hideEvent(a0)

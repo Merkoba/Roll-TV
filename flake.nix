@@ -20,7 +20,7 @@
       in {
         default = pythonPackages.buildPythonApplication {
           pname = "rolltv";
-          version = "14.0.0";
+          version = "15.0.0";
           pyproject = true;
 
           src = ./.;
@@ -48,12 +48,9 @@
             sed -i 's/python-mpv/mpv/g' requirements.txt
           '';
 
-          # ALL required python packages, including tkinter for main.py
+          # ALL required python packages
           propagatedBuildInputs = with pythonPackages; [
-            tkinter
             mpv
-            pywebview
-            qtpy
             pyqt6
             pyqt6-webengine
           ];
@@ -88,12 +85,9 @@
       let
         pkgs = import nixpkgs {inherit system;};
 
-        # Create the custom python environment that includes tkinter
+        # Create the custom python environment
         myPython = pkgs.python3.withPackages (ps: [
-          ps.tkinter
           ps.mpv
-          ps.pywebview
-          ps.qtpy
           ps.pyqt6
           ps.pyqt6-webengine
         ]);

@@ -1,6 +1,6 @@
 # Roll TV
 
-**A lightweight desktop IPTV channel-surfing player powered by `libmpv`, Tkinter, and the [iptv-org](https://github.com/iptv-org/iptv) public channel catalog.**
+**A lightweight desktop IPTV channel-surfing player powered by `libmpv`, Qt, and the [iptv-org](https://github.com/iptv-org/iptv) public channel catalog.**
 
 Roll TV lets you flip through thousands of live TV channels from around the world with a single click, filter by country or language, explore channels on an interactive 3D globe, and save instant clips from a rolling DVR buffer.
 
@@ -32,7 +32,8 @@ Roll TV lets you flip through thousands of live TV channels from around the worl
 | **Country** box | Type + `Enter` | Filter by country name or 2-letter code and roll |
 | **Language** selector | Select | Filter channels by stream language |
 | **Copy** / **Paste** | Left-click | Copy active stream URL / play stream URL from clipboard |
-| **World** button | Left-click | Open / close the interactive 3D globe |
+| **World** button | Left-click | Open / close the interactive 3D globe popup |
+| **Globe** popup | **×** / `Escape` / click outside | Close the globe |
 | **Country** button | Left-click | Toggle the country channel list sidebar (displays match count) |
 | **History** button | Left-click | Toggle the watch history sidebar |
 | **Roll** button | Left-click | Tune to a random working channel matching active filters |
@@ -45,25 +46,27 @@ Roll TV lets you flip through thousands of live TV channels from around the worl
 
 ## System Requirements
 
-Roll TV depends on `libmpv` and Python's Tkinter (`python3-tk`). Install them on your system before running the app:
+Roll TV depends on `libmpv`. Install it on your system before running the app (the Qt interface, `PyQt6`, is installed with the Python requirements):
 
 - **Ubuntu / Debian:**
   ```sh
-  sudo apt install libmpv-dev python3-tk
+  sudo apt install libmpv-dev
   ```
 - **Arch Linux:**
   ```sh
-  sudo pacman -S mpv tk
+  sudo pacman -S mpv
   ```
 - **Fedora:**
   ```sh
-  sudo dnf install mpv-libs python3-tkinter
+  sudo dnf install mpv-libs
   ```
 - **macOS:**
   ```sh
-  brew install mpv python-tk
+  brew install mpv
   ```
 - **Windows:** Download the latest `mpv-dev` build from the official mpv website and make sure `mpv-2.dll` is in your system `PATH` or alongside the executable.
+
+On Wayland the app runs through XWayland, because `libmpv` can only embed its video into another window over X11.
 
 ---
 

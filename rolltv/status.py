@@ -1,38 +1,41 @@
-import tkinter as tk
 import time
 from typing import Any
 
-from rolltv.data import data
+from PyQt6.QtCore import QTimer  # type: ignore
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel  # type: ignore
+
 from rolltv.args import args
 
 
 class Status:
     def __init__(self, player: Any) -> None:
         self.player = player
-        self.frame = tk.Frame(player.root, bg=data.btn_bg)
+        self.frame = QFrame()
+        self.frame.setObjectName("status")
+        self.frame.setVisible(args.show_status)
+        layout = QHBoxLayout(self.frame)
+        layout.setContentsMargins(20, 4, 20, 4)
+        self.label = QLabel("")
+        self.label.setObjectName("status_label")
 
-        if args.show_status:
-            self.frame.pack(side=tk.BOTTOM, fill=tk.X)
+        # Let a long status line get clipped instead of forcing the window wider.
+        self.label.setMinimumWidth(1)
 
-        self.label = tk.Label(
-            self.frame,
-            text="",
-            font=data.status_font,
-            bg=data.btn_bg,
-            fg=data.info_fg,
-        )
-
-        self.label.pack(anchor=tk.W, padx=20, pady=4)
-        self.update_loop()
+        layout.addWidget(self.label, 1)
+        player.root_layout.addWidget(self.frame)
+        self.timer = QTimer(self.frame)
+        self.timer.timeout.connect(self.update_loop)
+        self.timer.start(1000)
 
     def set_text(self, text: str) -> None:
         if not args.show_status:
             return
 
-        self.label.config(text=text)
+        self.label.setText(text)
 
     def update_loop(self) -> None:
         if self.player.closing:
+            self.timer.stop()
             return
 
         try:
@@ -40,20 +43,11 @@ class Status:
         except Exception:
             pass
 
-        if not self.player.closing:
-            self.player.root.after(1000, self.update_loop)
-
     def update(self) -> None:
         if not args.show_status:
             return
 
         if self.player.tuning:
-            return
-
-        # The first update runs from __init__, before the player has built its mpv instances.
-        if not hasattr(self.player, "players") or not hasattr(
-            self.player, "active_idx"
-        ):
             return
 
         player_mpv = self.player.players[self.player.active_idx]
@@ -107,7 +101,8 @@ class Status:
     def format_bitrate(self, b: float) -> str:
         if b >= 1000000:
             return f"{b / 1000000:.1f}M"
-        elif b > 0:
+
+        if b > 0:
             return f"{b / 1000:.0f}K"
 
         return "0"
@@ -115,9 +110,11 @@ class Status:
     def format_elapsed(self, elapsed: float) -> str:
         if elapsed < 60:
             return f"{int(elapsed)}s"
-        elif elapsed < 3600:
+
+        if elapsed < 3600:
             return f"{int(elapsed // 60)}m"
-        elif elapsed < 86400:
+
+        if elapsed < 86400:
             return f"{elapsed / 3600:.1f}h"
 
         return f"{elapsed / 86400:.1f}d"

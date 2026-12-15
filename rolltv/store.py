@@ -33,7 +33,7 @@ class Store:
 
         if os.path.exists(data.data_file):
             try:
-                with open(data.data_file, "r", encoding="utf-8") as f:
+                with open(data.data_file, encoding="utf-8") as f:
                     loaded = json.load(f)
 
                 if isinstance(loaded, dict):
@@ -60,7 +60,7 @@ class Store:
                 utils.print(f"Failed to create history file: {e}")
 
         try:
-            with open(data.history_file, "r", encoding="utf-8") as f:
+            with open(data.history_file, encoding="utf-8") as f:
                 loaded = json.load(f)
 
             if isinstance(loaded, list):

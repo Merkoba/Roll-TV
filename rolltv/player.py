@@ -1,14 +1,26 @@
 import os
-import sys
 import time
-import datetime
+import datetime as dt
 import mpv  # type: ignore
 import threading
-import subprocess
-import shutil
-import tkinter as tk
-from tkinter import ttk
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from PyQt6.QtCore import Qt, QTimer  # type: ignore
+from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPixmap  # type: ignore
+from PyQt6.QtWidgets import (  # type: ignore
+    QApplication,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QStackedLayout,
+    QVBoxLayout,
+    QWidget,
+)
 
 from rolltv.utils import utils
 from rolltv.data import data
@@ -22,43 +34,32 @@ from rolltv.flags import Flags
 from rolltv.status import Status
 from rolltv.tuner import Tuner
 from rolltv.sound import sound
+from rolltv.window import Bridge, ClickLabel, ElidedLabel, VideoFrame, Window
+
+if TYPE_CHECKING:
+    from rolltv.globe import Globe
 
 
 class Player:
-    sidebar_frame: tk.Frame
-    menu_sidebar_frame: tk.Frame
-    sidebar_filter_placeholder: str
-    history_filter_var: tk.StringVar
-    country_filter_var: tk.StringVar
-    sidebar_filter_frame: tk.Frame
-    sidebar_filter_entry: tk.Entry
-    sidebar_listbox_frame: tk.Frame
-    sidebar_listbox: ttk.Treeview
-    scrollbar: tk.Scrollbar
-    sidebar_version_label: tk.Label
-    name_label: tk.Label
-    flag_label: tk.Label
-    top_frame: tk.Frame
-    country_entry: tk.Entry
-    lang_cb: ttk.Combobox
-    history_btn: tk.Button
-    country_btn: tk.Button
-    play_btn: tk.Button
+    sidebar_frame: QFrame
+    menu_sidebar_frame: QFrame
+    sidebar_filter_entry: QLineEdit
+    sidebar_listbox: QListWidget
+    sidebar_version_label: QLabel
+    menu_btn: ClickLabel
+    name_label: ElidedLabel
+    flag_label: ClickLabel
+    top_frame: QFrame
+    country_entry: QLineEdit
+    lang_cb: QComboBox
+    copy_btn: QPushButton
+    paste_btn: QPushButton
+    world_btn: QPushButton
+    history_btn: QPushButton
+    country_btn: QPushButton
+    play_btn: QPushButton
 
-    def __init__(self, root: tk.Tk, channels: list[dict[str, Any]]) -> None:
-        self.original_env = os.environ.copy()
-
-        self.is_wayland = (
-            os.environ.get("XDG_SESSION_TYPE") == "wayland"
-            or "WAYLAND_DISPLAY" in os.environ
-        )
-
-        if self.is_wayland:
-            # Tkinter runs via XWayland on Wayland systems.
-            # Force libmpv to also use X11/XWayland so it can embed successfully using 'wid'.
-            os.environ.pop("WAYLAND_DISPLAY", None)
-
-        self.root = root
+    def __init__(self, channels: list[dict[str, Any]]) -> None:
         self.closing = False
         self.channels = channels
 
@@ -70,84 +71,88 @@ class Player:
 
         self.current_url = ""
         self.current_channel: dict[str, Any] | None = None
-        self.icon_img: tk.PhotoImage | None = None
         self.tuning = False
         self.capturing = False
         self.is_roll = False
         self.search_id = 0
         self.player_search_ids = {0: -1, 1: -1}
         self.menu_sidebar_visible = False
-        self.globe_visible = False
-        self.globe_process: Any = None
-        self.current_flag_img: tk.PhotoImage | None = None
+        self.globe: Globe | None = None
+        self.current_flag_img: QPixmap | None = None
         self.pending_channel: dict[str, Any] | None = None
         self.current_channel_name = f"{info.full_name} v{info.version}"
         self.current_country = "Unknown"
         self.current_country_code = ""
-        self.tuning_timeout: str | None = None
-        self.country_count_job: str | None = None
-        self.msg_timeout_id: str | None = None
+        self.jobs: dict[int, QTimer] = {}
+        self.job_count = 0
+        self.tuning_timeout: int | None = None
+        self.country_count_job: int | None = None
+        self.msg_timeout_id: int | None = None
         self.history = store.load_history()
         self.sidebar_items: list[dict[str, Any]] = []
         self.sidebar_active_index = 0
+        self.sidebar_filters = {"history": "", "country": ""}
         self.history_scroll_delay = 200
         self.history_scroll_interval = 50
-        self.up_job: str | None = None
-        self.down_job: str | None = None
-        self.up_release_job: str | None = None
-        self.down_release_job: str | None = None
-        self.roll_anim_job: str | None = None
-        self.sidebar_update_job: str | None = None
-        self.stall_timeout_id: str | None = None
-        self.is_up_pressed = False
-        self.is_down_pressed = False
+        self.scroll_job: int | None = None
+        self.scroll_direction = 0
+        self.roll_anim_job: int | None = None
+        self.sidebar_update_job: int | None = None
+        self.stall_timeout_id: int | None = None
         self.active_sidebar: str | None = None
         self.fetching_flags: set[str] = set()
         self.stall_retries = 0
         self.country_placeholder = "Country"
         self.playback_start_time = time.time()
-        self.root.title(data.title)
-        self.root.geometry(f"{data.width}x{data.height}")
-        self.root.configure(bg=data.bg_color)
+        self.is_fullscreen = False
         self.saved_data = store.load_data()
-        country_val = self.saved_data.get("country", self.country_placeholder)
-        self.country_var = tk.StringVar(value=country_val)
-        self.country_var.trace_add("write", self.on_country_var_change)
         self.setup_languages()
-        lang_val = self.saved_data.get("language", data.any_language)
-        self.selected_lang = tk.StringVar(value=lang_val)
+        self.root = Window(self)
+        self.root.setWindowTitle(data.title)
+        self.root.resize(data.width, data.height)
+        self.bridge = Bridge()
+
+        # Always queued, so a call never runs in the middle of whatever scheduled it.
+        self.bridge.call.connect(self.run_ui_call, Qt.ConnectionType.QueuedConnection)
+
+        central = QWidget()
+        self.root.setCentralWidget(central)
+        self.root_layout = QVBoxLayout(central)
+        self.root_layout.setContentsMargins(0, 0, 0, 0)
+        self.root_layout.setSpacing(0)
         self.flags = Flags(self)
         self.tuner = Tuner(self)
         Topbar(self)
+        self.main_content_frame = QWidget()
+        main_layout = QHBoxLayout(self.main_content_frame)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+        self.root_layout.addWidget(self.main_content_frame, 1)
         self.status = Status(self)
-        self.schedule_update_country_count()
-        self.main_content_frame = tk.Frame(root, bg=data.bg_color)
-        self.main_content_frame.pack(fill=tk.BOTH, expand=True)
         Sidebar(self)
-        self.video_container = tk.Frame(self.main_content_frame, bg="black")
-        self.video_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.video_container.grid_rowconfigure(0, weight=1)
-        self.video_container.grid_columnconfigure(0, weight=1)
-        self.video_container.bind("<Button-4>", self.volume_up)
-        self.video_container.bind("<Button-5>", self.volume_down)
-        self.video_container.bind("<MouseWheel>", self.on_mouse_wheel)
-        self.video_container.bind("<Button-3>", self.toggle_pause)
-        self.video_container.bind("<Double-Button-1>", self.toggle_maximize)
-        self.current_volume = 100
-        self.frames = []
-        self.players = []
+        self.video_container = QWidget()
+        self.video_container.setObjectName("video")
+        self.video_layout = QStackedLayout(self.video_container)
 
-        for i in range(2):
-            frame = tk.Frame(self.video_container, bg="black")
-            frame.grid(row=0, column=0, sticky="nsew")
-            frame.bind("<Button-4>", self.volume_up)
-            frame.bind("<Button-5>", self.volume_down)
-            frame.bind("<MouseWheel>", self.on_mouse_wheel)
-            frame.bind("<Button-3>", self.toggle_pause)
-            frame.bind("<Double-Button-1>", self.toggle_maximize)
+        # Both frames stay mapped, and the current one is simply raised on top.
+        self.video_layout.setStackingMode(QStackedLayout.StackingMode.StackAll)
+
+        main_layout.addWidget(self.menu_sidebar_frame)
+        main_layout.addWidget(self.video_container, 1)
+        main_layout.addWidget(self.sidebar_frame)
+        self.menu_sidebar_frame.hide()
+        self.sidebar_frame.hide()
+        self.schedule_update_country_count()
+        self.current_volume = 100
+        self.frames: list[VideoFrame] = []
+        self.players: list[Any] = []
+
+        for _ in range(2):
+            frame = VideoFrame(self, self.video_container)
+            self.video_layout.addWidget(frame)
 
             player = mpv.MPV(
-                wid=str(frame.winfo_id()),
+                wid=str(int(frame.winId())),
                 hwdec="auto-safe",
                 input_vo_keyboard=True,
                 demuxer_max_bytes=1207959552,  # 1.125 GB total buffer (1GB back + 128MB forward)
@@ -162,39 +167,90 @@ class Player:
             self.players.append(player)
 
         self.active_idx = 0
-        self.frames[0].tkraise()
-        self.is_fullscreen = False
-        self.root.bind("<Escape>", self.handle_escape)
-        self.root.bind("<KeyPress-Up>", self.on_up_press)
-        self.root.bind("<KeyRelease-Up>", self.on_up_release)
-        self.root.bind("<KeyPress-Down>", self.on_down_press)
-        self.root.bind("<KeyRelease-Down>", self.on_down_release)
-        self.root.bind("<Return>", self.on_return_key)
-        self.root.bind("<Key>", self.on_global_key_press)
-        self.root.bind_all("<Button-1>", self.on_global_click, add="+")
-        self.root.protocol("WM_DELETE_WINDOW", self.exit_app)
+        self.raise_frame(0)
+        self.root.watch_input()
 
         for idx in range(2):
             self.register_player_observers(idx)
 
         if len(self.history) > 0:
             last_channel = self.history[-1]
-            self.root.after(500, self.play_specific, last_channel)
+            self.later(500, self.play_specific, last_channel)
 
         for player in self.players:
             self.register_player_bindings(player)
 
-        self.ipc_listener = IPCListener(self.root, self)
+        self.ipc_listener = IPCListener(self)
         self.ipc_listener.start()
 
     def schedule_ui(self, func: Any, *cb_args: Any) -> None:
+        """Run a callable on the UI thread soon. Safe to call from any thread."""
+
         if self.closing:
             return
 
         try:
-            self.root.after(0, func, *cb_args)
-        except (tk.TclError, RuntimeError):
+            self.bridge.call.emit(lambda: func(*cb_args))
+        except RuntimeError:
             pass
+
+    def run_ui_call(self, call: Any) -> None:
+        if not self.closing:
+            call()
+
+    def later(self, ms: int, func: Any, *cb_args: Any) -> int:
+        """Run a callable on the UI thread after a delay. Returns a job id for cancel()."""
+        self.job_count += 1
+        job = self.job_count
+
+        # Parented to the window so Qt owns it, which makes it safe to drop from
+        # inside its own timeout.
+        timer = QTimer(self.root)
+
+        def fire() -> None:
+            fired = self.jobs.pop(job, None)
+
+            if fired is not None:
+                fired.deleteLater()
+
+            if not self.closing:
+                func(*cb_args)
+
+        timer.setSingleShot(True)
+        timer.timeout.connect(fire)
+        self.jobs[job] = timer
+        timer.start(ms)
+        return job
+
+    def cancel(self, job: int | None) -> None:
+        """Cancel a job from later(). Jobs that already ran, or None, are ignored."""
+
+        if job is None:
+            return
+
+        timer = self.jobs.pop(job, None)
+
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+
+    def raise_frame(self, idx: int) -> None:
+        """Put one of the two video frames on screen."""
+        self.video_layout.setCurrentWidget(self.frames[idx])
+
+    def country_text(self) -> str:
+        """The country filter as typed, normalized for matching."""
+        return str(self.country_entry.text()).strip().lower()
+
+    def saved_country(self) -> str:
+        """Country filter from the last session."""
+        country = str(self.saved_data.get("country", ""))
+
+        # Older versions stored the placeholder text when the box was empty.
+        if country == self.country_placeholder:
+            return ""
+
+        return country
 
     def register_player_observers(self, idx: int) -> None:
         player = self.players[idx]
@@ -252,7 +308,7 @@ class Player:
         captures_dir = args.captures or f"~/.config/{info.name}/captures"
         capture_dir = os.path.expanduser(captures_dir)
         os.makedirs(capture_dir, exist_ok=True)
-        now = datetime.datetime.now()
+        now = dt.datetime.now()
         base = now.strftime("%d_%m_%Y") + f"_{int(time.time())}"
         filepath = os.path.join(capture_dir, f"{base}.{ext}")
         n = 2
@@ -352,7 +408,7 @@ class Player:
             self.show_message("Capture failed")
             return
 
-        seconds = int(round(seconds))
+        seconds = round(seconds)
 
         if seconds < 60:
             duration_str = f"{seconds}s"
@@ -364,33 +420,29 @@ class Player:
         self.show_message(f"Saved {duration_str} capture")
 
     def show_message(self, text: str, auto_restore: bool = True) -> None:
-        self.name_label.config(text=text)
-        self.flag_label.config(image="")
-
-        if self.msg_timeout_id is not None:
-            self.root.after_cancel(self.msg_timeout_id)
-            self.msg_timeout_id = None
+        self.name_label.setText(text)
+        self.flag_label.clear()
+        self.cancel(self.msg_timeout_id)
+        self.msg_timeout_id = None
 
         if auto_restore:
-            self.msg_timeout_id = self.root.after(
+            self.msg_timeout_id = self.later(
                 data.info_restore_delay, self.restore_channel_name
             )
 
     def restore_channel_name(self) -> None:
-        if self.msg_timeout_id is not None:
-            self.root.after_cancel(self.msg_timeout_id)
-
+        self.cancel(self.msg_timeout_id)
         self.msg_timeout_id = None
 
         if self.tuning:
-            self.name_label.config(text="Tuning...")
-            self.flag_label.config(image="")
+            self.name_label.setText("Tuning...")
+            self.flag_label.clear()
             return
 
-        self.name_label.config(text=self.current_channel_name)
+        self.name_label.setText(self.current_channel_name)
 
         if self.current_flag_img:
-            self.flag_label.config(image=self.current_flag_img)
+            self.flag_label.setPixmap(self.current_flag_img)
 
     def register_player_bindings(self, player: mpv.MPV) -> None:
         @player.on_key_press("MBTN_LEFT_DBL")  # type: ignore
@@ -399,7 +451,7 @@ class Player:
 
         @player.on_key_press("MBTN_LEFT")  # type: ignore
         def on_left_click() -> None:
-            self.schedule_ui(self.root.focus_set)
+            self.schedule_ui(self.root.setFocus)
 
         @player.on_key_press("WHEEL_UP")  # type: ignore
         @player.on_key_press("AXIS_UP")  # type: ignore
@@ -425,320 +477,239 @@ class Player:
 
         @player.on_key_press("ENTER")  # type: ignore
         def on_enter() -> None:
-            self.schedule_ui(self.on_return_key, None)
+            self.schedule_ui(self.on_return_key)
 
         @player.on_key_press("ESC")  # type: ignore
         def on_esc() -> None:
-            self.schedule_ui(self.handle_escape, None)
+            self.schedule_ui(self.handle_escape)
 
-    def toggle_maximize(self, event: Any = None) -> None:
-        self.is_fullscreen = not self.is_fullscreen
-        self.root.attributes("-fullscreen", self.is_fullscreen)
+    def toggle_maximize(self) -> None:
+        # Go by the window's real state, which the window manager can also change.
+        self.is_fullscreen = not self.root.isFullScreen()
 
+        state = self.root.windowState()
+
+        # Change only the fullscreen bit so a maximized window comes back maximized.
         if self.is_fullscreen:
-            self.top_frame.pack_forget()
-
-            if args.show_status:
-                self.status.frame.pack_forget()
-
-            if self.active_sidebar:
-                self.sidebar_frame.pack_forget()
-
-            if self.menu_sidebar_visible:
-                self.menu_sidebar_frame.pack_forget()
+            self.root.setWindowState(state | Qt.WindowState.WindowFullScreen)
         else:
-            self.top_frame.pack(fill=tk.X, pady=10, before=self.main_content_frame)
+            self.root.setWindowState(state & ~Qt.WindowState.WindowFullScreen)
 
-            if args.show_status:
-                self.status.frame.pack(
-                    side=tk.BOTTOM, fill=tk.X, before=self.main_content_frame
-                )
+        self.update_chrome()
 
-            if self.menu_sidebar_visible:
-                self.menu_sidebar_frame.pack(
-                    side=tk.LEFT, fill=tk.Y, before=self.video_container
-                )
+    def update_chrome(self) -> None:
+        """Show the bars and sidebars that are enabled, or none of them in fullscreen."""
+        windowed = not self.is_fullscreen
+        self.top_frame.setVisible(windowed)
+        self.status.frame.setVisible(windowed and args.show_status)
+        self.menu_sidebar_frame.setVisible(windowed and self.menu_sidebar_visible)
+        self.sidebar_frame.setVisible(windowed and self.active_sidebar is not None)
 
-            if self.active_sidebar:
-                self.sidebar_frame.pack(
-                    side=tk.RIGHT, fill=tk.Y, before=self.video_container
-                )
+    def raise_window(self) -> None:
+        """Bring the window to the front, e.g. when the app is launched again."""
 
-    def focused_widget(self) -> Any:
-        """Return the focused widget, or None when Tk can't resolve it.
+        self.root.setWindowState(
+            self.root.windowState() & ~Qt.WindowState.WindowMinimized
+        )
 
-        focus_get() raises KeyError while a combobox dropdown list has focus.
-        """
+        # Mapping the window again gets past focus stealing prevention.
+        if os.name == "posix":
+            self.root.hide()
 
-        try:
-            return self.root.focus_get()
-        except KeyError:
-            return None
+        self.root.show()
+        self.root.raise_()
+        self.root.activateWindow()
 
-    def handle_escape(self, event: Any = None) -> None:
+    def focused_widget(self) -> QWidget | None:
+        return QApplication.focusWidget()
+
+    def handle_escape(self) -> None:
         focused = self.focused_widget()
 
         if focused == self.country_entry:
-            current_country = self.country_var.get()
-
-            if current_country != self.country_placeholder and current_country != "":
-                self.country_var.set("")
+            if self.country_entry.text() != "":
+                self.country_entry.clear()
             else:
-                self.root.focus_set()
+                self.root.setFocus()
 
             return
 
         if self.active_sidebar and not self.is_fullscreen:
-            active_var = (
-                self.history_filter_var
-                if self.active_sidebar == "history"
-                else self.country_filter_var
-            )
-
-            current_filter = active_var.get()
-
-            if (
-                current_filter != self.sidebar_filter_placeholder
-                and current_filter != ""
-            ):
-                if focused == self.sidebar_filter_entry:
-                    active_var.set("")
-                else:
-                    active_var.set(self.sidebar_filter_placeholder)
-                    self.sidebar_filter_entry.config(fg="gray")
-
+            if self.sidebar_filter_entry.text() != "":
+                self.sidebar_filter_entry.clear()
                 return
-            elif focused == self.sidebar_filter_entry:
-                self.root.focus_set()
+
+            if focused == self.sidebar_filter_entry:
+                self.root.setFocus()
                 return
 
         if self.is_fullscreen:
             self.toggle_maximize()
 
-    def on_country_focus_in(self, event: Any) -> None:
-        if self.country_var.get() == self.country_placeholder:
-            self.country_var.set("")
-            self.country_entry.config(fg=data.fg_color)
+    def on_key_press(self, event: QKeyEvent) -> bool:
+        """Handle a key for the whole window. True means the key was consumed."""
+        key = event.key()
 
-    def on_country_focus_out(self, event: Any) -> None:
-        if self.country_var.get().strip() == "":
-            self.country_var.set(self.country_placeholder)
-            self.country_entry.config(fg="gray")
+        if key == Qt.Key.Key_Escape:
+            self.handle_escape()
+            return True
 
-        self.save_data()
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            return self.on_arrow_press(event)
 
-    def on_sidebar_filter_focus_in(self, event: Any) -> None:
-        active_var = (
-            self.history_filter_var
-            if self.active_sidebar == "history"
-            else self.country_filter_var
-        )
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            return self.on_return_key()
 
-        if active_var.get() == self.sidebar_filter_placeholder:
-            active_var.set("")
-            self.sidebar_filter_entry.config(fg=data.fg_color)
+        return self.on_global_key_press(event)
 
-    def on_sidebar_filter_focus_out(self, event: Any) -> None:
-        active_var = (
-            self.history_filter_var
-            if self.active_sidebar == "history"
-            else self.country_filter_var
-        )
+    def on_key_release(self, event: QKeyEvent) -> None:
+        if event.isAutoRepeat():
+            return
 
-        if active_var.get().strip() == "":
-            active_var.set(self.sidebar_filter_placeholder)
-            self.sidebar_filter_entry.config(fg="gray")
+        direction = self.arrow_direction(event)
 
-    def on_global_key_press(self, event: Any) -> str | None:
+        # Releasing one arrow must not stop a scroll started by the other one.
+        if direction != 0 and direction == self.scroll_direction:
+            self.cancel_scroll()
+
+    def on_global_key_press(self, event: QKeyEvent) -> bool:
+        """Send typing to the sidebar filter, wherever the focus is."""
+
         if not self.active_sidebar:
-            return None
+            return False
 
         focused = self.focused_widget()
 
         if focused in (self.country_entry, self.sidebar_filter_entry, self.lang_cb):
-            return None
+            return False
 
-        if getattr(event, "char", "") and event.char.isprintable():
-            self.sidebar_filter_entry.focus_set()
+        shortcut_mods = (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
 
-            active_var = (
-                self.history_filter_var
-                if self.active_sidebar == "history"
-                else self.country_filter_var
-            )
+        if event.modifiers() & shortcut_mods:
+            return False
 
-            if active_var.get() == self.sidebar_filter_placeholder:
-                active_var.set("")
-                self.sidebar_filter_entry.config(fg=data.fg_color)
+        text = event.text()
 
-            self.sidebar_filter_entry.insert(tk.END, event.char)
-            return "break"
-        elif getattr(event, "keysym", "") == "BackSpace":
-            self.sidebar_filter_entry.focus_set()
+        if text and text.isprintable():
+            self.sidebar_filter_entry.setFocus()
+            self.sidebar_filter_entry.insert(text)
+            return True
 
-            active_var = (
-                self.history_filter_var
-                if self.active_sidebar == "history"
-                else self.country_filter_var
-            )
+        if event.key() == Qt.Key.Key_Backspace:
+            self.sidebar_filter_entry.setFocus()
+            self.sidebar_filter_entry.backspace()
+            return True
 
-            if active_var.get() != self.sidebar_filter_placeholder:
-                current = self.sidebar_filter_entry.get()
+        return False
 
-                if len(current) > 0:
-                    self.sidebar_filter_entry.delete(len(current) - 1, tk.END)
+    def on_global_click(self, event: QMouseEvent) -> None:
+        """Take the focus away from the inputs when clicking anywhere else."""
+        widget = self.root.childAt(event.position().toPoint())
 
-            return "break"
-
-        return None
-
-    def on_global_click(self, event: Any) -> None:
-        if not isinstance(getattr(event, "widget", None), (tk.Entry, ttk.Combobox)):
-            self.root.focus_set()
+        if not isinstance(widget, (QLineEdit, QComboBox)):
+            self.root.setFocus()
 
     def move_up(self) -> None:
-        if self.active_sidebar:
-            if self.sidebar_active_index > 0:
-                self.sidebar_active_index -= 1
-                self.draw_sidebar_selection()
+        self.move_selection(-1)
 
     def move_down(self) -> None:
-        if self.active_sidebar:
-            if self.sidebar_active_index < len(self.sidebar_items) - 1:
-                self.sidebar_active_index += 1
-                self.draw_sidebar_selection()
+        self.move_selection(1)
 
-    def on_up_press(self, event: Any) -> str | None:
-        if self.focused_widget() == self.lang_cb:
-            return None
+    def move_selection(self, direction: int) -> None:
+        """Move the sidebar selection one row up (-1) or down (1)."""
 
-        if self.up_release_job is not None:
-            self.root.after_cancel(self.up_release_job)
-            self.up_release_job = None
+        if not self.active_sidebar:
+            return
 
-        if not self.is_up_pressed:
-            self.is_up_pressed = True
-            self.move_up()
+        new_index = self.sidebar_active_index + direction
 
-            self.up_job = self.root.after(
-                self.history_scroll_delay, self.scroll_up_fast
-            )
+        if 0 <= new_index < len(self.sidebar_items):
+            self.sidebar_active_index = new_index
+            self.draw_sidebar_selection()
 
-        if self.active_sidebar:
-            return "break"
+    def arrow_direction(self, event: QKeyEvent) -> int:
+        if event.key() == Qt.Key.Key_Up:
+            return -1
 
-        return None
+        if event.key() == Qt.Key.Key_Down:
+            return 1
 
-    def on_up_release(self, event: Any) -> str | None:
-        if self.focused_widget() == self.lang_cb:
-            return None
+        return 0
 
-        self.up_release_job = self.root.after(10, self.cancel_up_scroll)
+    def on_arrow_press(self, event: QKeyEvent) -> bool:
+        """Move the sidebar selection, then scroll fast while the key stays held."""
 
-        if self.active_sidebar:
-            return "break"
+        if not self.active_sidebar or self.focused_widget() is self.lang_cb:
+            return False
 
-        return None
+        # Holding the key is handled by the scroll job, not by keyboard auto-repeat.
+        if event.isAutoRepeat():
+            return True
 
-    def cancel_up_scroll(self) -> None:
-        self.is_up_pressed = False
+        self.cancel_scroll()
+        self.scroll_direction = self.arrow_direction(event)
+        self.move_selection(self.scroll_direction)
+        self.scroll_job = self.later(self.history_scroll_delay, self.scroll_fast)
+        return True
 
-        if self.up_job is not None:
-            self.root.after_cancel(self.up_job)
-            self.up_job = None
+    def cancel_scroll(self) -> None:
+        self.scroll_direction = 0
+        self.cancel(self.scroll_job)
+        self.scroll_job = None
 
-    def scroll_up_fast(self) -> None:
-        if self.is_up_pressed:
-            self.move_up()
+    def scroll_fast(self) -> None:
+        self.scroll_job = None
 
-            self.up_job = self.root.after(
-                self.history_scroll_interval, self.scroll_up_fast
-            )
+        if self.scroll_direction == 0 or not self.active_sidebar:
+            return
 
-    def on_down_press(self, event: Any) -> str | None:
-        if self.focused_widget() == self.lang_cb:
-            return None
+        self.move_selection(self.scroll_direction)
+        self.scroll_job = self.later(self.history_scroll_interval, self.scroll_fast)
 
-        if self.down_release_job is not None:
-            self.root.after_cancel(self.down_release_job)
-            self.down_release_job = None
-
-        if not self.is_down_pressed:
-            self.is_down_pressed = True
-            self.move_down()
-
-            self.down_job = self.root.after(
-                self.history_scroll_delay, self.scroll_down_fast
-            )
-
-        if self.active_sidebar:
-            return "break"
-
-        return None
-
-    def on_down_release(self, event: Any) -> str | None:
-        if self.focused_widget() == self.lang_cb:
-            return None
-
-        self.down_release_job = self.root.after(10, self.cancel_down_scroll)
-
-        if self.active_sidebar:
-            return "break"
-
-        return None
-
-    def cancel_down_scroll(self) -> None:
-        self.is_down_pressed = False
-
-        if self.down_job is not None:
-            self.root.after_cancel(self.down_job)
-            self.down_job = None
-
-    def scroll_down_fast(self) -> None:
-        if self.is_down_pressed:
-            self.move_down()
-
-            self.down_job = self.root.after(
-                self.history_scroll_interval, self.scroll_down_fast
-            )
-
-    def on_return_key(self, event: Any) -> str | None:
+    def on_return_key(self) -> bool:
+        """Play the selected sidebar entry. True means the key was consumed."""
         focused = self.focused_widget()
 
         if focused in (self.country_entry, self.lang_cb):
-            return None
+            return False
 
         if self.active_sidebar:
             if 0 <= self.sidebar_active_index < len(self.sidebar_items):
                 ch = self.sidebar_items[self.sidebar_active_index]
-                self.root.focus_set()
-                self.root.after(0, self.play_specific, ch, True)
+                self.root.setFocus()
+                self.later(0, self.play_specific, ch, True)
 
-            return "break"
+            return True
 
-        return None
+        return False
 
-    def on_country_return(self, event: Any) -> str:
-        self.root.focus_set()
+    def on_country_return(self) -> None:
+        self.root.setFocus()
         self.save_data()
         self.play_random()
-        return "break"
 
-    def on_language_selected(self, event: Any) -> None:
-        self.root.focus_set()
+    def on_language_selected(self) -> None:
+        self.root.setFocus()
         self.save_data()
 
-    def on_country_var_change(self, *args: Any) -> None:
+    def on_country_var_change(self) -> None:
         if self.active_sidebar == "country":
             self.update_sidebar()
 
         self.schedule_update_country_count()
 
-    def schedule_update_country_count(self, *args: Any) -> None:
-        if self.country_count_job is not None:
-            self.root.after_cancel(self.country_count_job)
+    def on_sidebar_filter_change(self, text: str) -> None:
+        if self.active_sidebar:
+            self.sidebar_filters[self.active_sidebar] = text
+            self.update_sidebar()
 
-        self.country_count_job = self.root.after(1000, self.update_country_count)
+    def schedule_update_country_count(self) -> None:
+        self.cancel(self.country_count_job)
+        self.country_count_job = self.later(1000, self.update_country_count)
 
     def matches_country(self, ch: dict[str, Any], target_country: str) -> bool:
         """Match a channel by country code (UK and GB both work) or country name."""
@@ -759,23 +730,20 @@ class Player:
 
     def update_country_count(self) -> None:
         self.country_count_job = None
-        target_country = self.country_var.get().strip().lower()
-
-        if target_country == self.country_placeholder.lower():
-            target_country = ""
+        target_country = self.country_text()
 
         if target_country == "" and self.current_country_code != "":
             target_country = self.current_country_code
 
         if target_country == "":
-            self.country_btn.config(text="Country")
+            self.country_btn.setText("Country")
             return
 
         count = sum(
             1 for ch in self.channels if self.matches_country(ch, target_country)
         )
 
-        self.country_btn.config(text=f"Country ({count})" if count > 0 else "Country")
+        self.country_btn.setText(f"Country ({count})" if count > 0 else "Country")
 
     def setup_languages(self) -> None:
         self.lang_map = {
@@ -803,8 +771,8 @@ class Player:
     def save_data(self) -> None:
         store.save_data(
             {
-                "country": self.country_var.get(),
-                "language": self.selected_lang.get(),
+                "country": self.country_entry.text(),
+                "language": self.lang_cb.currentText(),
                 "show_status": args.show_status,
                 "sound_fx": args.sound_fx,
             }
@@ -818,40 +786,25 @@ class Player:
 
     def show_sidebar(self, sidebar_type: str) -> None:
         self.active_sidebar = sidebar_type
+        self.history_btn.setChecked(sidebar_type == "history")
+        self.country_btn.setChecked(sidebar_type == "country")
 
-        if sidebar_type == "history":
-            self.history_btn.config(bg=data.btn_active, relief=tk.SUNKEN)
-            self.country_btn.config(bg=data.btn_bg, relief=tk.FLAT)
-            self.sidebar_filter_entry.config(textvariable=self.history_filter_var)
-
-            if self.history_filter_var.get() == self.sidebar_filter_placeholder:
-                self.sidebar_filter_entry.config(fg="gray")
-            else:
-                self.sidebar_filter_entry.config(fg=data.fg_color)
-        elif sidebar_type == "country":
-            self.country_btn.config(bg=data.btn_active, relief=tk.SUNKEN)
-            self.history_btn.config(bg=data.btn_bg, relief=tk.FLAT)
-            self.sidebar_filter_entry.config(textvariable=self.country_filter_var)
-
-            if self.country_filter_var.get() == self.sidebar_filter_placeholder:
-                self.sidebar_filter_entry.config(fg="gray")
-            else:
-                self.sidebar_filter_entry.config(fg=data.fg_color)
-
-        self.sidebar_filter_frame.pack(
-            fill=tk.X, padx=10, pady=(10, 0), before=self.sidebar_listbox_frame
-        )
+        # Swap in this sidebar's own filter without scheduling a delayed refresh.
+        self.sidebar_filter_entry.blockSignals(True)
+        self.sidebar_filter_entry.setText(self.sidebar_filters[sidebar_type])
+        self.sidebar_filter_entry.blockSignals(False)
 
         self.update_sidebar(immediate=True)
-        self.sidebar_frame.pack(side=tk.RIGHT, fill=tk.Y, before=self.video_container)
-        self.root.focus_set()
+        self.update_chrome()
+        self.root.setFocus()
 
     def hide_sidebar(self) -> None:
         self.active_sidebar = None
-        self.sidebar_frame.pack_forget()
-        self.history_btn.config(bg=data.btn_bg, relief=tk.FLAT)
-        self.country_btn.config(bg=data.btn_bg, relief=tk.FLAT)
-        self.root.focus_set()
+        self.history_btn.setChecked(False)
+        self.country_btn.setChecked(False)
+        self.cancel_scroll()
+        self.update_chrome()
+        self.root.setFocus()
 
     def toggle_history(self) -> None:
         self.toggle_sidebar("history")
@@ -859,36 +812,17 @@ class Player:
     def toggle_country(self) -> None:
         self.toggle_sidebar("country")
 
-    def toggle_menu(self, event: Any = None) -> None:
-        if self.menu_sidebar_visible:
-            self.hide_menu()
-        else:
-            self.show_menu()
-
-    def show_menu(self) -> None:
-        self.menu_sidebar_frame.pack(
-            side=tk.LEFT, fill=tk.Y, before=self.video_container
-        )
-
-        self.menu_sidebar_visible = True
-
-    def hide_menu(self) -> None:
-        self.menu_sidebar_frame.pack_forget()
-        self.menu_sidebar_visible = False
+    def toggle_menu(self) -> None:
+        self.menu_sidebar_visible = not self.menu_sidebar_visible
+        self.update_chrome()
 
     def toggle_status(self) -> None:
         args.show_status = not args.show_status
         self.save_data()
+        self.update_chrome()
 
         if args.show_status:
-            if not self.is_fullscreen:
-                self.status.frame.pack(
-                    side=tk.BOTTOM, fill=tk.X, before=self.main_content_frame
-                )
-
             self.status.update()
-        else:
-            self.status.frame.pack_forget()
 
         self.show_message(
             "Status Bar Enabled" if args.show_status else "Status Bar Disabled"
@@ -900,14 +834,19 @@ class Player:
         self.show_message("Sound FX Enabled" if args.sound_fx else "Sound FX Disabled")
 
     def exit_app(self) -> None:
+        self.root.close()
+
+    def shutdown(self) -> None:
+        """Release everything and quit. Runs when the main window closes."""
+
         if self.closing:
             return
 
         self.closing = True
         self.ipc_listener.stop()
-        self.hide_globe()
+        self.destroy_globe()
 
-        # Terminate mpv instances before destroying the native Tkinter window handles.
+        # Terminate mpv instances before the native window handles go away.
         for p in self.players:
             try:
                 p.terminate()
@@ -915,18 +854,17 @@ class Player:
                 pass
 
         sound.cleanup()
-        self.root.destroy()
+        QApplication.quit()
 
-    def update_sidebar(self, *args: Any, immediate: bool = False) -> None:
-        if self.sidebar_update_job is not None:
-            self.root.after_cancel(self.sidebar_update_job)
-            self.sidebar_update_job = None
+    def update_sidebar(self, immediate: bool = False) -> None:
+        self.cancel(self.sidebar_update_job)
+        self.sidebar_update_job = None
 
         if immediate:
             self.update_sidebar_impl()
         else:
             delay = 1000 if self.active_sidebar == "country" else 150
-            self.sidebar_update_job = self.root.after(delay, self.update_sidebar_impl)
+            self.sidebar_update_job = self.later(delay, self.update_sidebar_impl)
 
     def update_sidebar_impl(self) -> None:
         self.sidebar_update_job = None
@@ -939,19 +877,9 @@ class Player:
         if len(self.sidebar_items) > self.sidebar_active_index >= 0:
             active_url = self.sidebar_items[self.sidebar_active_index]["url"]
 
-        self.sidebar_listbox.delete(*self.sidebar_listbox.get_children())
+        self.sidebar_listbox.clear()
         self.sidebar_items = []
-
-        active_var = (
-            self.history_filter_var
-            if self.active_sidebar == "history"
-            else self.country_filter_var
-        )
-
-        filter_text = active_var.get().lower()
-
-        if filter_text == self.sidebar_filter_placeholder.lower():
-            filter_text = ""
+        filter_text = self.sidebar_filters[self.active_sidebar].lower()
 
         if self.active_sidebar == "history":
             for ch in reversed(self.history):
@@ -964,10 +892,7 @@ class Player:
                     if len(self.sidebar_items) >= 200:
                         break
         elif self.active_sidebar == "country":
-            target_country = self.country_var.get().strip().lower()
-
-            if target_country == self.country_placeholder.lower():
-                target_country = ""
+            target_country = self.country_text()
 
             if target_country == "" and self.current_country_code != "":
                 target_country = self.current_country_code
@@ -992,36 +917,20 @@ class Player:
                             break
 
         for ch in self.sidebar_items:
-            img = None
+            icon = self.flags.blank_icon
             c_code = utils.iso_code(ch.get("country_code"))
 
             if len(c_code) == 2:
-                flag_path = self.flags.get_path(c_code)
+                if os.path.exists(self.flags.get_path(c_code)):
+                    icon = self.flags.load_icon(c_code) or icon
+                elif c_code not in self.fetching_flags:
+                    self.fetching_flags.add(c_code)
 
-                if os.path.exists(flag_path):
-                    if c_code not in self.flags.flag_images:
-                        try:
-                            self.flags.flag_images[c_code] = tk.PhotoImage(
-                                file=flag_path
-                            )
-                        except Exception:
-                            pass
+                    threading.Thread(
+                        target=self.flags.fetch_only, args=(c_code,), daemon=True
+                    ).start()
 
-                    img = self.flags.flag_images.get(c_code)
-                else:
-                    if c_code not in self.fetching_flags:
-                        self.fetching_flags.add(c_code)
-
-                        threading.Thread(
-                            target=self.flags.fetch_only, args=(c_code,), daemon=True
-                        ).start()
-
-            if img:
-                self.sidebar_listbox.insert(
-                    "", tk.END, text=f"   {ch['name']}", image=img
-                )
-            else:
-                self.sidebar_listbox.insert("", tk.END, text=f"   {ch['name']}")
+            self.sidebar_listbox.addItem(QListWidgetItem(icon, ch["name"]))
 
         new_active_index = 0
 
@@ -1035,41 +944,21 @@ class Player:
         self.draw_sidebar_selection()
 
     def draw_sidebar_selection(self) -> None:
-        sel = self.sidebar_listbox.selection()
+        if len(self.sidebar_items) == 0:
+            return
 
-        if sel:
-            self.sidebar_listbox.selection_remove(*sel)
+        last_index = len(self.sidebar_items) - 1
+        self.sidebar_active_index = max(0, min(self.sidebar_active_index, last_index))
+        self.sidebar_listbox.setCurrentRow(self.sidebar_active_index)
+        self.sidebar_listbox.scrollToItem(self.sidebar_listbox.currentItem())
 
-        if len(self.sidebar_items) > 0:
-            if self.sidebar_active_index >= len(self.sidebar_items):
-                self.sidebar_active_index = len(self.sidebar_items) - 1
+    def on_sidebar_click(self, item: QListWidgetItem) -> None:
+        index = self.sidebar_listbox.row(item)
 
-            if self.sidebar_active_index < 0:
-                self.sidebar_active_index = 0
-
-            children = self.sidebar_listbox.get_children()
-
-            if self.sidebar_active_index < len(children):
-                item_id = children[self.sidebar_active_index]
-                self.sidebar_listbox.selection_set(item_id)
-                self.sidebar_listbox.see(item_id)
-
-    def on_sidebar_click(self, event: Any) -> str:
-        item_id = self.sidebar_listbox.identify_row(event.y)
-
-        if item_id:
-            children = self.sidebar_listbox.get_children()
-
-            try:
-                index = children.index(item_id)
-                self.sidebar_active_index = index
-                self.draw_sidebar_selection()
-                ch = self.sidebar_items[index]
-                self.root.after(0, self.play_specific, ch, True)
-            except ValueError:
-                pass
-
-        return "break"
+        if 0 <= index < len(self.sidebar_items):
+            self.sidebar_active_index = index
+            self.draw_sidebar_selection()
+            self.later(0, self.play_specific, self.sidebar_items[index], True)
 
     def play_random(self) -> None:
         self.is_roll = True
@@ -1077,16 +966,25 @@ class Player:
         self.tuner.play_random()
 
     def animate_roll_button(self) -> None:
-        if self.roll_anim_job is not None:
-            self.root.after_cancel(self.roll_anim_job)
-
-        self.play_btn.config(highlightbackground=data.accent_color)
+        """Flash the Roll button."""
+        self.cancel(self.roll_anim_job)
+        self.set_roll_flash(True)
 
         def restore_style() -> None:
-            self.play_btn.config(highlightbackground=data.btn_border)
+            self.set_roll_flash(False)
             self.roll_anim_job = None
 
-        self.roll_anim_job = self.root.after(500, restore_style)
+        self.roll_anim_job = self.later(500, restore_style)
+
+    def set_roll_flash(self, flash: bool) -> None:
+        """Toggle the stylesheet's flash look on the Roll button."""
+        self.play_btn.setProperty("flash", flash)
+        style = self.play_btn.style()
+
+        # A property change only shows once the stylesheet is applied again.
+        if style is not None:
+            style.unpolish(self.play_btn)
+            style.polish(self.play_btn)
 
     def play_specific(
         self, channel: dict[str, Any], manual: bool = False, force: bool = False
@@ -1096,96 +994,44 @@ class Player:
 
         self.tuner.play_specific(channel, manual, force)
 
-    def cancel_tuning(self, event: Any = None) -> None:
-        self.tuner.cancel_tuning(event)
+    def cancel_tuning(self) -> None:
+        self.tuner.cancel_tuning()
 
     def copy_link(self) -> None:
         if self.current_url == "":
             return
 
-        try:
-            url_bytes = self.current_url.encode("utf-8")
+        clipboard = QApplication.clipboard()
 
-            if self.is_wayland and shutil.which("wl-copy"):
-                subprocess.run(
-                    ["wl-copy"],
-                    input=url_bytes,
-                    env=self.original_env,
-                    check=True,
-                )
-            elif shutil.which("xclip"):
-                subprocess.run(
-                    ["xclip", "-selection", "clipboard"],
-                    input=url_bytes,
-                    check=True,
-                )
-            elif shutil.which("xsel"):
-                subprocess.run(
-                    ["xsel", "--clipboard", "--input"],
-                    input=url_bytes,
-                    check=True,
-                )
-            elif shutil.which("pbcopy"):
-                subprocess.run(
-                    ["pbcopy"],
-                    input=url_bytes,
-                    check=True,
-                )
-            else:
-                self.root.clipboard_clear()
-                self.root.clipboard_append(self.current_url)
-                self.root.update()
-
-            self.show_message("URL Copied")
-        except Exception as e:
-            utils.print(f"Failed to copy to clipboard: {e}")
+        if clipboard is None:
             self.show_message("Copy failed")
+            return
+
+        clipboard.setText(self.current_url)
+        self.show_message("URL Copied")
 
     def paste_link(self) -> None:
-        clip_text = ""
+        clipboard = QApplication.clipboard()
+        clip_text = clipboard.text().strip() if clipboard is not None else ""
 
-        if self.is_wayland and shutil.which("wl-paste"):
-            try:
-                res = subprocess.run(
-                    ["wl-paste", "--no-newline"],
-                    capture_output=True,
-                    text=True,
-                    env=self.original_env,
-                )
+        if clip_text == "":
+            utils.print("Clipboard is empty or inaccessible.")
+            return
 
-                if res.returncode == 0:
-                    clip_text = res.stdout.strip()
-            except Exception:
-                pass
+        found_name = "Pasted Stream"
 
-        if not clip_text:
-            try:
-                clip_text = self.root.clipboard_get().strip()
-            except tk.TclError:
-                utils.print("Clipboard is empty or inaccessible.")
-                return
+        for ch in self.channels:
+            if ch["url"] == clip_text:
+                found_name = ch["name"]
+                break
 
-        if clip_text != "":
-            found_name = "Pasted Stream"
+        channel = {"name": found_name, "url": clip_text}
+        self.play_specific(channel, True)
 
-            for ch in self.channels:
-                if ch["url"] == clip_text:
-                    found_name = ch["name"]
-                    break
-
-            channel = {"name": found_name, "url": clip_text}
-            self.play_specific(channel, True)
-
-    def on_mouse_wheel(self, event: Any) -> None:
-        if event.delta > 0:
-            self.volume_up(event)
-        elif event.delta < 0:
-            self.volume_down(event)
-
-    def volume_up(self, event: Any = None) -> None:
+    def volume_up(self) -> None:
         self.change_volume(5)
 
-    def volume_down(self, event: Any = None) -> None:
+    def volume_down(self) -> None:
         self.change_volume(-5)
 
     def change_volume(self, delta: int) -> None:
@@ -1203,7 +1049,7 @@ class Player:
 
         player.show_text(f"Volume: {int(self.current_volume)}%")
 
-    def toggle_pause(self, event: Any = None) -> None:
+    def toggle_pause(self) -> None:
         player = self.players[self.active_idx]
 
         if player.pause is None:
@@ -1218,9 +1064,8 @@ class Player:
             self.handle_idle_change(self.active_idx, bool(player.core_idle))
 
     def cancel_stall_timer(self) -> None:
-        if self.stall_timeout_id is not None:
-            self.root.after_cancel(self.stall_timeout_id)
-            self.stall_timeout_id = None
+        self.cancel(self.stall_timeout_id)
+        self.stall_timeout_id = None
 
     def handle_idle_change(self, idx: int, is_idle: bool) -> None:
         """Reconnect the active stream if it stays stalled for too long."""
@@ -1232,7 +1077,7 @@ class Player:
 
         if is_idle and not player.pause:
             if self.stall_timeout_id is None:
-                self.stall_timeout_id = self.root.after(
+                self.stall_timeout_id = self.later(
                     data.tuning_timeout, self.reconnect_stream
                 )
         else:
@@ -1246,7 +1091,7 @@ class Player:
 
         # dump-cache freezes the mpv core, which looks like a stall. Check again later.
         if self.capturing:
-            self.stall_timeout_id = self.root.after(
+            self.stall_timeout_id = self.later(
                 data.tuning_timeout, self.reconnect_stream
             )
 
@@ -1258,51 +1103,49 @@ class Player:
             self.play_specific(self.current_channel, force=True)
 
     def toggle_globe(self) -> None:
-        if self.globe_visible:
+        if self.globe is not None and self.globe.isVisible():
             self.hide_globe()
-        else:
-            self.show_globe()
+            return
+
+        # Clicking World while the popup is open already dismisses it, so that
+        # same click must not open it again.
+        if self.globe is not None and self.globe.just_closed():
+            return
+
+        self.show_globe()
 
     def show_globe(self) -> None:
-        if self.globe_visible:
-            return
+        code = utils.iso_code(self.current_country_code)
 
-        self.globe_visible = True
-        script_path = os.path.join(os.path.dirname(__file__), "globe.py")
-        globe_code = utils.iso_code(self.current_country_code)
-        cmd = [sys.executable, script_path, info.name, globe_code]
-        env = self.original_env.copy()
-        env["PYTHONPATH"] = os.pathsep.join(sys.path)
-        self.globe_process = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
-        self.check_globe_process(self.globe_process)
+        if self.globe is None:
+            # WebEngine is heavy, so it is only loaded once the globe is first opened.
+            from rolltv.globe import Globe
+
+            self.globe = Globe(code)
+            self.globe.bridge.country_selected.connect(self.set_country_from_globe)
+            self.globe.bridge.close_requested.connect(self.hide_globe)
+        else:
+            self.globe.set_country(code)
+
+        self.globe.popup_at(self.play_btn)
 
     def hide_globe(self) -> None:
-        if not self.globe_visible:
-            return
+        """Hide the popup. The page stays loaded, so it reopens instantly."""
 
-        self.globe_visible = False
+        if self.globe is not None:
+            self.globe.hide()
 
-        if self.globe_process:
-            try:
-                if self.globe_process.stdin:
-                    self.globe_process.stdin.close()
+    def destroy_globe(self) -> None:
+        globe = self.globe
+        self.globe = None
 
-                self.globe_process.terminate()
-                self.globe_process.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                self.globe_process.kill()
-            except Exception:
-                pass
-
-            self.globe_process = None
+        if globe is not None:
+            globe.close()
+            globe.deleteLater()
 
     def update_globe_country(self, code: str) -> None:
-        if self.globe_visible and self.globe_process and self.globe_process.stdin:
-            try:
-                self.globe_process.stdin.write(f"COUNTRY:{code}\n".encode("utf-8"))
-                self.globe_process.stdin.flush()
-            except Exception:
-                pass
+        if self.globe is not None:
+            self.globe.set_country(code)
 
     def resolve_globe_country(self, country_payload: str) -> str:
         code = ""
@@ -1323,15 +1166,6 @@ class Player:
 
     def set_country_from_globe(self, country_payload: str) -> None:
         resolved = self.resolve_globe_country(country_payload)
-        self.country_var.set(resolved)
-        self.country_entry.config(fg=data.fg_color)
+        self.country_entry.setText(resolved)
         self.save_data()
         self.play_random()
-
-    def check_globe_process(self, proc: Any) -> None:
-        # Bound to one process so reopening the globe doesn't stack poll loops.
-        if self.globe_visible and self.globe_process is proc:
-            if proc.poll() is not None:
-                self.hide_globe()
-            else:
-                self.root.after(500, self.check_globe_process, proc)
