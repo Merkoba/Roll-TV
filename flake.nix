@@ -57,7 +57,10 @@
 
           # Expose C libraries to Python's ctypes module at runtime
           makeWrapperArgs = [
-            "--prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath [ pkgs.mpv pkgs.qt6.qtbase pkgs.qt6.qtwayland ]}"
+            "--prefix"
+            "LD_LIBRARY_PATH"
+            ":"
+            (pkgs.lib.makeLibraryPath [ pkgs.mpv pkgs.qt6.qtbase pkgs.qt6.qtwayland ])
           ];
 
           postInstall = ''
